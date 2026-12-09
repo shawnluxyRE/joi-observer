@@ -1006,3 +1006,32 @@ def test_status_text_in_both_reserved_slots_ends_at_its_right_edge(values, statu
         row_index = REGION.row + offset
         assert slot_text(cells, row_index, start, end) == status.rjust(6)
         assert_span_role(cells, row_index, end - len(status), status, role)
+
+
+def test_vllm_decimals_round_half_up_to_at_most_three_places():
+    from joi_observer.tui.layout import format_metric
+
+    chat_item = object_snapshot(
+        kind=ModelType.CHAT,
+        decode_rate=1234.8671875,
+        prefill_rate=38.5004,
+        ttft_seconds=0.1235,
+        kv_cache_percent=87.0001,
+        queue_seconds=4 / 3,
+    )
+    public_format = tuple(format_metric(metric) for metric in chat_item.metrics)
+    chat_cells = cells_for(chat_item, kind=ModelType.CHAT)
+    assert row(chat_cells, 10).split() == ["1234.867", "38.5", "0.124", "87"]
+    assert "Avg queue 1.333s" in row(chat_cells, 7)
+    assert tuple(format_metric(metric) for metric in chat_item.metrics) == public_format
+
+    pooling_item = object_snapshot(
+        kind=ModelType.EMBEDDING,
+        rate=3.14159,
+        queue_seconds=0.0004,
+        latency_seconds=0.0005,
+    )
+    pooling_cells = cells_for(pooling_item, kind=ModelType.EMBEDDING)
+    assert row(pooling_cells, 10).split() == ["3.142", "0", "0.001", "N/A"]
+    assert_contained(chat_cells)
+    assert_contained(pooling_cells)

@@ -64,7 +64,7 @@ sequenceDiagram
 
 资源就绪后显示 “Connecting to collector…”。LiveFeed 将浏览器原生 fetch 和定时器绑定到当前文档的全局对象。每文档仅用 fetch 的 `mode: "same-origin"`、`redirect: "error"` 发起一次数据请求。重定向即锁存错误，不能先访问 Location 再检查最终响应。流接口 `accept(envelope, receivedAtMs, utcMs)` 原子交付完整记录，后两项是文档单调毫秒与从本次连接 HTTP Date 估算的 UTC 毫秒（未知为 null）。增量解码支持跨块 UTF-8、单块多行与截断末行。非 200、错误 MIME、非法 UTF-8 或记录、EOF、超时统一锁存 “Connection lost. Refresh this page to retry.” 并隐藏仪表。见[接口骨架](../../src/joi_observer/web/static/dashboard.js)。
 
-前台从发起 fetch 起最多等待 12 秒取得首条新鲜整行，此后只有发布时间前进的新鲜记录才延长下次截止时刻。处理响应头或安装记录时检查同一单调期限，前台到期时即使定时回调迟到也进入错误态。失败或主动关闭会释放 reader、定时器和绘制观察器，迟到回调失效。每个新文档默认选择 Hologram 和首个可见模型。普通快照及心跳保留当前文档已选主题和仍可见的模型。随后打开的页面有自己的默认选择。
+前台从发起 fetch 起最多等待 12 秒取得首条新鲜整行，此后只有发布时间前进的新鲜记录才延长下次截止时刻。处理响应头或安装记录时检查同一单调期限，前台到期时即使定时回调迟到也进入错误态。失败或主动关闭会释放 reader、定时器和绘制观察器，迟到回调失效。每个新文档默认选择 Twilight 和首个可见模型。普通快照及心跳保留当前文档已选主题和仍可见的模型。随后打开的页面有自己的默认选择。
 
 **普通标签切换。** Dashboard 在 `visibilitychange` 时将当前可见性传给 `LiveFeed.setVisible(visible)`。已经正常展示的文档隐藏后继续读取原流、检查记录年龄，挂起期内由 JS 停顿造成的无进展在恢复可见时判断。首次连接仍遵守首行期限。之前已在等待积压追赶的页面沿用既有截止时刻。EOF、协议错误、读错一旦观测到就锁存，之后任何可见性事件均不能复活页面。
 
@@ -83,7 +83,7 @@ sequenceDiagram
 | 下半屏 vLLM | 190px 左模型栏、16px 间隔、余宽详情。两组队列并排、四个指标横排，曲线延展填满详情剩余高度 | ≤850px 左栏 166px、间隔 12px。≤600px 模型按钮为顶端单行三等列；详情置于下一行，指标为二列两行，队列仍并排 |
 | 底栏 | vLLM 当前、WebUI 禁用且标记 Planned；末行只提示 ↑↓ Select model 与 t Theme | 相同键义，保留浏览器正常 Tab 导航与整页滚动 |
 
-两个主题共用背景 `#080e18`、表面 `#0d1522`、边框与空轨 `#2d3b50`、正文 `#d4ddeb`、弱文字 `#8a9db5`、告警 `#ffa45b`、选中底色 `#172b40`。Hologram 主色/副色为 `#7b9fff` / `#e570d0`，Moonlight 为 `#7ddfff` / `#c6a7ff`。GPU 标题、选中项边/名、关联卡条、主题按钮、图线和活动服务下划线用主色。模型按钮和底部当前服务按钮的键盘焦点轮廓也使用主色，方向键切换、Tab 导航及点击时保持边框颜色一致。其余硬件面板及 vLLM 的 legend、路由和 CPU/RAM 填充用副色。正常非关联卡用弱色，等待及异常有对应文字提示。详情的 RUNNING/WAITING 数值为 24px、指标值 16px，采用等宽数字、500 字重，标签/标题分别参考原稿 11px 和 14px。缺值的破折号及 N/A 保持普通字重。
+Web 端默认主题为 Twilight（背景 `#15051f`、表面 `#200c2e`、边框与空轨 `#58367a`、正文 `#f3eef8`、弱文字 `#9b89b5`、选中底色 `#311748`、主色 `#cb94f5`、副色 `#79b4ff`），另提供 Hologram（`#7b9fff` / `#e570d0`）、Nebula（`#b884f0` / `#f082b8`）与 Amethyst（`#c084fc` / `#e2d4f0`），四套主题统一共用告警色 `#ffa45b`。GPU 标题、选中项边/名、关联卡条、主题按钮、图线和活动服务下划线用主色。模型按钮和底部当前服务按钮的键盘焦点轮廓也使用主色，方向键切换、Tab 导航及点击时保持边框颜色一致。其余硬件面板及 vLLM 的 legend、路由和 CPU/RAM 填充用副色。正常非关联卡用弱色，等待及异常有对应文字提示。详情的 RUNNING/WAITING 数值为 24px、指标值 16px，采用等宽数字、500 字重，标签/标题分别参考原稿 11px 和 14px。缺值的破折号及 N/A 保持普通字重。
 
 ## 容量、选择与交互
 
@@ -97,7 +97,7 @@ sequenceDiagram
 
 所有可见行分别以 `data-gpu-id`（UUID）、`data-container-id`、`data-model-id` 标识。模型按钮 `aria-pressed` 表示选择，GPU 行 `data-linked` 与实际主色强调同步。隐藏项不进入点击、焦点或 ↑↓ 顺序。容量为零时轨道保持空，Docker 在已有标题区显示配置总数（如 DOCKER / 4），模型标题保留总数。只有真实空配置才显示对应空态。尺寸变化由 ResizeObserver 触发；选中项仍可见时保持其 id，被截掉时改选首个可见项。若键盘焦点在消失的按钮上，将焦点转到新的选中按钮，零容量时转到可编程聚焦的模型标题。面板外已有焦点保持原位。无可见模型时清除详情和 GPU 选择，重新容纳时建立首选。
 
-单击模型或无修饰 ↑↓ 只在可见前缀内移动，末端停止，方向键不循环。无修饰 t 切换 Hologram / Moonlight；按钮支持键盘原生激活，组合键、可编辑输入和浏览器刷新遵循浏览器默认行为。移除 Quit、概念页切换、模拟故障或历史平移提示。名称以文本节点输出，长名称可省略并保留可访问完整文本；同名 id 的选择互不合并。按键、主题、缩放或绘制均不请求数据。
+单击模型或无修饰 ↑↓ 只在可见前缀内移动，末端停止，方向键不循环。无修饰 t 循环切换 Twilight / Hologram / Nebula / Amethyst；按钮支持键盘原生激活，组合键、可编辑输入和浏览器刷新遵循浏览器默认行为。移除 Quit、概念页切换、模拟故障或历史平移提示。名称以文本节点输出，长名称可省略并保留可访问完整文本；同名 id 的选择互不合并。按键、主题、缩放或绘制均不请求数据。
 
 ## 指标映射
 
@@ -111,7 +111,7 @@ sequenceDiagram
 | Docker | 按配置 id 显示 Running、Exited 等协议状态，健康 Running 用主色；失败时状态槽改为 STALE。首次未知为 `—`，空配置为 No containers configured。 |
 | 模型列表 / 标题 | 按 `models[i].id` 对应 `vllm/<id>`。列表显示 name、类型、可选的显式端口、running/waiting 及该项状态。详情标题显示服务已回退的 served_model_name，路由只显示 `:<effective_port>`。空配置仅有 No models configured。 |
 | 状态 / 队列 | 按优先级取状态：stale=true 显示 STALE（包括仍有旧计数时）；否则未采样或缺 running/waiting 为 `—`；其余按 waiting>0 为 QUEUED、等于零为 READY。其他来源继续更新。详情显示 running、waiting 和服务的 total，省略分母。WAITING 下方的说明在 Chat 显示 Avg queue 和 queue_seconds 的秒数，在 pooling 显示 Unit: seq。 |
-| 四个指标槽 | Chat 依次 decode_rate、prefill_rate（tok/s）、ttft_seconds（s）、kv_cache_percent（%）；Embedding / Reranker 依次 rate（seq/s）、queue_seconds（s）、latency_seconds（s）、KV CACHE 的 N/A。 |
+| 四个指标槽 | Chat 依次 decode_rate、prefill_rate（tok/s）、ttft_seconds（s）、kv_cache_percent（%）；Embedding / Reranker 依次 rate（seq/s）、queue_seconds（s）、latency_seconds（s）、KV CACHE 的 N/A。vLLM 区域带小数的数值（含队列均值与历史图标题实时值）最多保留 3 位小数（四舍五入并去掉末尾多余的 0）。 |
 
 ## 近 60 秒曲线
 
