@@ -1,7 +1,7 @@
 <div id="joi-designs">
   <div class="viz-carousel" aria-label="joi-observer terminal concepts" data-previous-label="Previous" data-next-label="Next">
     <section data-variant="Neon Grid" aria-label="Neon Grid overview">
-      <div class="terminal neon" id="joi-neon" data-theme="hologram" aria-label="Neon Grid appearance">
+      <div class="terminal neon" id="joi-neon" data-theme="twilight" aria-label="Neon Grid appearance">
         <div class="neon-upper">
           <header class="mast">
             <div class="neon-wordmark" role="img" aria-label="Joi::Observer">
@@ -11,7 +11,7 @@
 <span class="secondary">              </span><span class="dim">    </span><span class="accent">                                         </span></pre>
               <span aria-hidden="true" class="compact-brand"><span class="secondary">Joi</span><span class="dim">::</span><span class="accent">Observer</span></span>
             </div>
-            <button type="button" class="theme-switch cursor-interaction" data-theme-toggle aria-label="Theme: Hologram. Switch to Moonlight" aria-pressed="true">Theme: Hologram ↔</button>
+            <button type="button" class="theme-switch cursor-interaction" data-theme-toggle aria-label="Theme: Twilight. Switch to Hologram" aria-pressed="true">Theme: Twilight ↔</button>
           </header>
           <div class="hostline"><span>H3C R5300 G6 <span class="dim">/ Ubuntu 24.04</span></span><span class="dim">15:42:08 CST</span></div>
           <div class="neon-top">
@@ -63,8 +63,10 @@
 #joi-designs { width:100%; max-width:1024px; margin:0 auto; }
 #joi-designs .terminal { --bg:#080e18; --surface:#0d1522; --line:#2d3b50; --ink:#d4ddeb; --dim:#8a9db5; --accent:#52efe8; --secondary:#ec75d5; --warning:#ffb85b; --selection:#12333e; --mono-size:12px; --cell-pad:8px; background:var(--bg); color:var(--ink); font:400 var(--mono-size)/1.55 "Cascadia Code","SFMono-Regular",Consolas,"Liberation Mono",monospace; padding:16px; min-height:738px; box-sizing:border-box; display:flex; flex-direction:column; color-scheme:dark; border:1px solid var(--line); }
 #joi-designs .terminal * { box-sizing:border-box; }
-#joi-designs .terminal.neon { --accent:#7ddfff; --secondary:#c6a7ff; --warning:#ffa45b; --selection:#172b40; container:neon / inline-size; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:repeat(2,minmax(0,1fr)); min-height:max(calc(100svh - 16px),73em); }
-#joi-designs .terminal.neon[data-theme="hologram"] { --accent:#7b9fff; --secondary:#e570d0; }
+#joi-designs .terminal.neon { --accent:#7b9fff; --secondary:#e570d0; --warning:#ffa45b; --selection:#172b40; container:neon / inline-size; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:repeat(2,minmax(0,1fr)); min-height:max(calc(100svh - 16px),73em); }
+#joi-designs .terminal.neon[data-theme="nebula"] { --bg:#160218; --surface:#210829; --line:#5d3478; --ink:#f5f0f7; --dim:#9e87b2; --accent:#b884f0; --secondary:#f082b8; --selection:#341347; }
+#joi-designs .terminal.neon[data-theme="twilight"] { --bg:#15051f; --surface:#200c2e; --line:#58367a; --ink:#f3eef8; --dim:#9b89b5; --accent:#cb94f5; --secondary:#79b4ff; --selection:#311748; }
+#joi-designs .terminal.neon[data-theme="amethyst"] { --bg:#160218; --surface:#210829; --line:#5d3478; --ink:#f5f0f7; --dim:#9b85af; --accent:#c084fc; --secondary:#e2d4f0; --selection:#341347; }
 #joi-designs .neon .theme-switch { background:var(--surface); border:1px solid var(--line); padding:4px 9px; color:var(--accent); font-size:11px; white-space:nowrap; }
 #joi-designs .neon .theme-switch:hover { border-color:var(--accent); }
 #joi-designs .neon .warn { color:var(--warning); }
@@ -349,7 +351,7 @@
     {name:'litellm',status:'Running'},
     {name:'open-webui',status:'Restarting'}
   ];
-  const state = { neonModel:'chat', amberModel:'chat', gpuId:4, health:'fresh', theme:'hologram', historyStart:120 };
+  const state = { neonModel:'chat', amberModel:'chat', gpuId:4, health:'fresh', theme:'twilight', historyStart:120 };
   // The design preview has 180 seconds of mock history; each view spans 60 seconds.
   const historyMaximum = {chat:200, embed:6, rank:8};
   const historySeries = new Map(models.map((model, modelIndex) => {
@@ -462,14 +464,20 @@
       <div class="gpu-metric">${g.temp}°C<span>${g.power} W</span></div>
     </div>`;
   }
+  const themes = [
+    {id:'twilight', label:'Twilight'},
+    {id:'hologram', label:'Hologram'},
+    {id:'nebula', label:'Nebula'},
+    {id:'amethyst', label:'Amethyst'},
+  ];
   function renderTheme() {
     neon.dataset.theme=state.theme;
     const button=neon.querySelector('[data-theme-toggle]');
-    const name=state.theme==='hologram'?'Hologram':'Moonlight';
-    const next=state.theme==='hologram'?'Moonlight':'Hologram';
-    button.textContent=`Theme: ${name} ↔`;
-    button.setAttribute('aria-label',`Theme: ${name}. Switch to ${next}`);
-    button.setAttribute('aria-pressed',String(state.theme==='hologram'));
+    const index=Math.max(0,themes.findIndex(item=>item.id===state.theme));
+    const current=themes[index], next=themes[(index+1)%themes.length];
+    button.textContent=`Theme: ${current.label} ↔`;
+    button.setAttribute('aria-label',`Theme: ${current.label}. Switch to ${next.label}`);
+    button.setAttribute('aria-pressed',String(current.id==='twilight'));
   }
   function modelTable(selected, compact=false, stale=false) {
     return `<table aria-label="Model activity and queues (mock data)"><thead><tr><th>MODEL / ENDPOINT</th><th>RUN</th><th>WAIT</th><th class="narrow-hide">KV</th><th>${compact?'RATE':'GEN tok/s'}</th><th class="optional">${compact?'HEALTH':'TTFT'}</th><th class="narrow-hide">GPU</th></tr></thead><tbody>${models.map(m=>`<tr class="${m.id===selected?'selected':''}" data-model="${m.id}"><td><button type="button" class="row-button cursor-interaction" data-model="${m.id}" aria-pressed="${m.id===selected}">${m.id===selected?'› ':'  '}${m.name}</button></td><td>${stale?'—':m.run}</td><td class="${m.wait>0?'warn':''}">${stale?'—':m.wait}</td><td class="narrow-hide">${stale?'—':m.kv}</td><td>${stale?'—':(compact?m.throughput+'<span class="dim tiny"> '+m.unit+'</span>':(m.id==='chat'?m.throughput:'—'))}</td><td class="optional ${stale?'status-stale':''}">${compact?(stale?'STALE':'OK'):m.ttft}</td><td class="narrow-hide">${m.devices.length===4?'0–3':'4'}</td></tr>`).join('')}</tbody></table>`;
@@ -516,10 +524,12 @@
   }
   function renderAll(){renderTheme();renderNeon();renderAmber();renderMatrix();}
   function save(){if(window.openai?.setWidgetState)window.openai.setWidgetState({modelContent:{selectedNeonModel:state.neonModel,selectedAmberModel:state.amberModel,selectedGpu:state.gpuId,sampleState:state.health,theme:state.theme,historyWindow:{from:state.historyStart-180,to:state.historyStart-120}},privateContent:{...state}}).catch(()=>{});}
-  function restore(saved){const p=saved?.privateContent;if(!p)return;if(models.some(m=>m.id===p.neonModel))state.neonModel=p.neonModel;if(models.some(m=>m.id===p.amberModel))state.amberModel=p.amberModel;if(gpu.some(g=>g.id===p.gpuId))state.gpuId=p.gpuId;if(['fresh','stale'].includes(p.health))state.health=p.health;if(['moonlight','hologram'].includes(p.theme))state.theme=p.theme;if(Number.isFinite(p.historyStart))state.historyStart=clampHistory(p.historyStart);}
+  function restore(saved){const p=saved?.privateContent;if(!p)return;if(models.some(m=>m.id===p.neonModel))state.neonModel=p.neonModel;if(models.some(m=>m.id===p.amberModel))state.amberModel=p.amberModel;if(gpu.some(g=>g.id===p.gpuId))state.gpuId=p.gpuId;if(['fresh','stale'].includes(p.health))state.health=p.health;if(themes.some(item=>item.id===p.theme))state.theme=p.theme;if(Number.isFinite(p.historyStart))state.historyStart=clampHistory(p.historyStart);}
+  function cycleTheme(){const index=themes.findIndex(item=>item.id===state.theme);state.theme=themes[(index+1+themes.length)%themes.length].id;renderTheme();save();}
   restore(window.openai?.widgetState);
   renderAll();
-  neon.addEventListener('click',e=>{if(e.target.closest('button[data-theme-toggle]')){state.theme=state.theme==='moonlight'?'hologram':'moonlight';renderTheme();save();return;}const b=e.target.closest('button[data-model]');if(!b)return;state.neonModel=b.dataset.model;renderNeon();neon.querySelector(`button[data-model="${state.neonModel}"]`)?.focus();save();});
+  neon.addEventListener('click',e=>{if(e.target.closest('button[data-theme-toggle]')){cycleTheme();return;}const b=e.target.closest('button[data-model]');if(!b)return;state.neonModel=b.dataset.model;renderNeon();neon.querySelector(`button[data-model="${state.neonModel}"]`)?.focus();save();});
+  document.addEventListener('keydown',e=>{if(e.key==='t'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey&&!e.target.closest?.('input,textarea,select')){cycleTheme();}});
   amber.addEventListener('click',e=>{const b=e.target.closest('button[data-model]');if(!b)return;state.amberModel=b.dataset.model;renderAmber();amber.querySelector(`button[data-model="${state.amberModel}"]`)?.focus();save();});
   matrix.addEventListener('click',e=>{const g=e.target.closest('button[data-gpu]'),m=e.target.closest('button[data-model]'),h=e.target.closest('button[data-health]');if(g)state.gpuId=Number(g.dataset.gpu);else if(m)state.gpuId=models.find(item=>item.id===m.dataset.model).devices[0];else if(h)state.health=h.dataset.health;else return;renderMatrix();if(g)matrix.querySelector(`button[data-gpu="${state.gpuId}"]`)?.focus();if(m)matrix.querySelector(`button[data-model="${m.dataset.model}"]`)?.focus();save();});
   window.addEventListener('openai:set_globals',e=>{if(e.detail?.globals?.widgetState){restore(e.detail.globals.widgetState);renderAll();}});

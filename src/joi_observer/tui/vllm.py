@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import math
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from urllib.parse import urlsplit
 
 from joi_observer.config import AppConfig, ModelType
@@ -79,7 +79,7 @@ def vllm_cells(
     Chat显示DECODE、PREFILL、TTFT、Avg queue、KV CACHE；pooling显示RATE、
     Avg queue、Avg latency，KV固定槽只写N/A，不显示TTFT/DECODE/PREFILL。
     None显示—，有效0显示0；applicable=False显示N/A，不能伪造零。
-    普通数值保留已有精度；数值超出当前槽时先用最多3有效数字的科学记数，
+    普通小数最多保留3位小数（四舍五入并去掉末尾多余的0）；数值超出当前槽时先用最多3有效数字的科学记数，
     保留完整指数，不以裁掉数字尾部的方式伪造更小值。左栏空间不足可将
     running/waiting缩为run/wait；仍放不下则该数值显示明确的…，不侵占标签、
     分隔、其他指标列或状态。该压缩仅属于此视图，不改快照或公共format_metric。
@@ -259,12 +259,26 @@ def _status(obj: ObjectSnapshot | None) -> tuple[str, str]:
 
 
 def _bounded_number(metric: Metric, width: int) -> str:
-    """Keep regular precision; compress the whole number before any clipping."""
-    plain = format_metric(Metric(metric.name, metric.value, "", metric.applicable))
+    """Format vLLM numbers to at most 3 decimal places; compress before clipping."""
+    number: Decimal | None = None
+    if metric.applicable and type(metric.value) is float and math.isfinite(metric.value):
+        number = Decimal(str(metric.value))
+        exponent = number.as_tuple().exponent
+        if isinstance(exponent, int) and exponent < -3:
+            number = number.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+            if number == 0:
+                plain = "0"
+            else:
+                plain = format(number, "f").rstrip("0").rstrip(".")
+        else:
+            plain = format_metric(Metric(metric.name, metric.value, "", metric.applicable))
+    else:
+        plain = format_metric(Metric(metric.name, metric.value, "", metric.applicable))
     if display_width(plain) <= width:
         return plain
     if metric.applicable and type(metric.value) in (int, float):
-        number = Decimal(metric.value) if type(metric.value) is int else Decimal(str(metric.value))
+        if number is None:
+            number = Decimal(metric.value) if type(metric.value) is int else Decimal(str(metric.value))
         for precision in (2, 1, 0):
             mantissa, exponent = format(number, f".{precision}E").split("E")
             if "." in mantissa:

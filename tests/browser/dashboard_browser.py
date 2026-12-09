@@ -314,8 +314,8 @@ def test_host_gauges_scale_and_native_arrow_focus_keeps_the_theme_color(tmp_path
                     "type": event, "key": name, "windowsVirtualKeyCode": code})
 
         await evaluate("""document.querySelector('[data-model-id="m0"]').focus()""")
-        for theme in ("hologram", "moonlight"):
-            if theme == "moonlight":
+        for theme in ("twilight", "hologram", "nebula", "amethyst"):
+            if theme != "twilight":
                 await key("t", 84)
             for arrow, code, expected in (("ArrowDown", 40, "m1"), ("ArrowUp", 38, "m0")):
                 await key(arrow, code)

@@ -252,7 +252,14 @@ function element(tag, className, ...children) {
 }
 
 const missing = "—";
+const themes = [
+  ["twilight", "Twilight"],
+  ["hologram", "Hologram"],
+  ["nebula", "Nebula"],
+  ["amethyst", "Amethyst"],
+];
 const tenths = new Intl.NumberFormat("en-US", {useGrouping: false, minimumFractionDigits: 1, maximumFractionDigits: 1});
+const thousandths = new Intl.NumberFormat("en-US", {useGrouping: false, maximumFractionDigits: 3, roundingMode: "halfExpand"});
 const scientificFormats = [3, 2, 1].map(precision =>
   new Intl.NumberFormat("en-US", {notation: "scientific", maximumSignificantDigits: precision}));
 
@@ -274,14 +281,23 @@ function numberText(value) {
   return value === null ? missing : String(value);
 }
 
-function metricSlot(source, name, applicable = true) {
+function vllmNumberText(value) {
+  if (value === null) return missing;
+  if (typeof value !== "number" || Number.isInteger(value)) return String(value);
+  const formatted = thousandths.format(String(value));
+  return formatted === "-0" ? "0" : formatted;
+}
+
+function metricSlot(source, name, applicable = true, format = numberText) {
   const metric = getMetric(source, name);
   const value = valueOfMetric(metric);
-  const exact = !applicable || metric?.applicable === false ? "N/A" : numberText(value);
+  const unavailable = !applicable || metric?.applicable === false;
+  const exact = unavailable ? "N/A" : numberText(value);
+  const displayed = unavailable ? "N/A" : format(value);
   const slot = element("strong", value === null ? "missing" : "");
   slot.dataset.metric = name;
   slot.title = exact;
-  slot.textContent = exact;
+  slot.textContent = displayed;
   return slot;
 }
 
@@ -304,7 +320,8 @@ function fitMetricValue(node, value) {
 
   // Use the monospaced glyph width to skip candidates that cannot fit, and
   // confirm the chosen number against the actual rendered text rectangle.
-  const characters = Math.floor(node.title.length * width / exactWidth);
+  const displayed = node.firstChild.data;
+  const characters = Math.floor(displayed.length * width / exactWidth);
   if (typeof value === "number" && !Number.isInteger(value)) {
     for (let digits = Math.min(17, characters); digits >= 3; digits--) {
       const rounded = value.toPrecision(digits).replace("e+", "e");
@@ -718,13 +735,16 @@ class Dashboard {
   }
 
   toggleTheme() {
-    const hologram = this.dashboard.dataset.theme === "moonlight";
-    this.dashboard.dataset.theme = hologram ? "hologram" : "moonlight";
-    const label = "Theme: " + (hologram ? "Hologram" : "Moonlight");
+    const current = themes.findIndex(([id]) => id === this.dashboard.dataset.theme);
+    const nextIndex = (current + 1) % themes.length;
+    const [id, name] = themes[nextIndex];
+    const [, nextName] = themes[(nextIndex + 1) % themes.length];
+    this.dashboard.dataset.theme = id;
+    const label = "Theme: " + name;
     const button = this.byId("theme");
     button.textContent = label + " ↔";
-    button.setAttribute("aria-label", label + ". Switch to " + (hologram ? "Moonlight" : "Hologram"));
-    button.setAttribute("aria-pressed", String(hologram));
+    button.setAttribute("aria-label", label + ". Switch to " + nextName);
+    button.setAttribute("aria-pressed", String(id === "twilight"));
   }
 
   render(focusSelected = false) {
@@ -867,7 +887,7 @@ class Dashboard {
     const waitingValue = queueCounter(source, "waiting");
     if (status === "QUEUED") waitingValue.classList.add("warn");
     const waiting = element("div", "queue", element("span", "queue-label", "WAITING"), waitingValue,
-      element("span", "queue-caption", chat ? "Avg queue " + (queue === null ? missing : numberText(queue) + " s") : "Unit: seq"));
+      element("span", "queue-caption", chat ? "Avg queue " + (queue === null ? missing : vllmNumberText(queue) + " s") : "Unit: seq"));
     const fields = chat ? [["decode_rate", "DECODE", "tok/s"], ["prefill_rate", "PREFILL", "tok/s"], ["ttft_seconds", "TTFT", "s"]] :
       [["rate", "RATE", "seq/s"], ["queue_seconds", "AVG QUEUE", "s"], ["latency_seconds", "AVG LATENCY", "s"]];
     fields.push(["kv_cache_percent", "KV CACHE", "%"]);
@@ -876,7 +896,7 @@ class Dashboard {
       const caption = element("span", "", label), suffix = element("span", "", unit);
       caption.dataset.metricLabel = "";
       suffix.dataset.metricUnit = "";
-      const value = metricSlot(source, field, field !== "kv_cache_percent" || chat);
+      const value = metricSlot(source, field, field !== "kv_cache_percent" || chat, vllmNumberText);
       value.classList.add("metric-value");
       const slot = element("div", "", element("span", "metric-heading", caption, " / ", suffix), value);
       slot.dataset.metricSlot = "";
@@ -885,7 +905,7 @@ class Dashboard {
     const [field, label, unit] = fields[0];
     const latest = valueOf(source, field);
     const heading = label + " HISTORY | " + unit;
-    const latestText = latest === null ? missing : numberText(latest) + " " + unit;
+    const latestText = latest === null ? missing : vllmNumberText(latest) + " " + unit;
     const svg = svgElement("svg", {class: "history-svg", role: "img"});
     this.graph = {svg, history: this.histories.get(model.id) ?? [], field,
       title: model.name + " · " + heading + " · " + latestText};

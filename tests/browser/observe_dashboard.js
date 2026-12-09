@@ -128,7 +128,7 @@ async function observe() {
     requireThat(!doc.querySelector('input[type="range"], [data-history-pan]') &&
       !/PAN HISTORY|q\s+Quit|180s|Amber Relay|Vector Matrix/i.test(section.innerText), "formal page controls");
     requireThat(win.getComputedStyle(section).fontFamily.toLowerCase().includes("mono"), "system mono stack");
-    requireThat(win.getComputedStyle(section).backgroundColor === "rgb(8, 14, 24)", "terminal background");
+    requireThat(win.getComputedStyle(section).backgroundColor === "rgb(21, 5, 31)", "terminal background");
     const panelIds = [["#gpu","gpu"], ["#docker","container"], ["#models","model"]];
     for (const [selector, kind] of panelIds) {
       const panel = get(selector), visible = ids(panel, kind);
@@ -184,32 +184,34 @@ async function observe() {
       const style = win.getComputedStyle(node);
       return [style.color, style.backgroundColor];
     });
-    const accent = "rgb(123, 159, 255)";
+    const accent = "rgb(203, 148, 245)";
     requireThat(paints(secondRow).includes(accent) && !paints(firstRow).includes(accent),
       "actual selected GPU paint differs from the unrelated GPU");
     get("#theme").click();
-    await untilShown(() => get("#dashboard").dataset.theme === "moonlight", "first page changes theme");
+    await untilShown(() => get("#dashboard").dataset.theme === "hologram", "first page changes theme");
     await a.send(setup.heartbeat);
     await a.send(setup.next);
     await untilShown(() => text("#host").includes("17.5"), "first page consumes the heartbeat and the next update");
-    requireThat(get("#dashboard").dataset.theme === "moonlight" && selected() === "m1" &&
+    requireThat(get("#dashboard").dataset.theme === "hologram" && selected() === "m1" &&
       text("#detail h2") === "双模型", "new publications preserve the page's theme and selection");
-    requireThat(paints(get('[data-gpu-id$="000000000001"]')).includes("rgb(125, 223, 255)"), "Moonlight GPU paint");
+    requireThat(paints(get('[data-gpu-id$="000000000001"]')).includes("rgb(123, 159, 255)"), "Hologram GPU paint");
     const second = await openPage();
     await second.send(setup.sample);
-    await untilShown(() => shown(second.get("#dashboard")) && second.get("#dashboard").dataset.theme === "hologram" &&
+    await untilShown(() => shown(second.get("#dashboard")) && second.get("#dashboard").dataset.theme === "twilight" &&
       second.get('[data-model-id="m0"]')?.getAttribute("aria-pressed") === "true" &&
       second.get("#detail h2").innerText === "Chat <live>", "a later document opens with its own defaults");
-    requireThat(get("#dashboard").dataset.theme === "moonlight" && selected() === "m1",
+    requireThat(get("#dashboard").dataset.theme === "hologram" && selected() === "m1",
       "opening another document preserves the first one");
-    key("t");
-    await untilShown(() => get("#dashboard").dataset.theme === "hologram", "theme key");
+    for (const nextTheme of ["nebula", "amethyst", "twilight"]) {
+      key("t");
+      await untilShown(() => get("#dashboard").dataset.theme === nextTheme, "theme key cycles to " + nextTheme);
+    }
     second.get("#theme").click();
-    await untilShown(() => second.get("#dashboard").dataset.theme === "moonlight", "second page changes theme");
+    await untilShown(() => second.get("#dashboard").dataset.theme === "hologram", "second page changes theme");
     const old = rows().at(-1);
     clickModel(old);
     await untilShown(() => selected() === old, "last visible model selected");
-    requireThat(get("#dashboard").dataset.theme === "hologram" && second.get("#detail h2").innerText === "Chat <live>",
+    requireThat(get("#dashboard").dataset.theme === "twilight" && second.get("#detail h2").innerText === "Chat <live>",
       "each document handles later theme and model changes independently");
     get(`[data-model-id="${old}"]`).focus();
     a.frame.style.width = "390px";

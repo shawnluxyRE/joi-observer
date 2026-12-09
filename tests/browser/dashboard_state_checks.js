@@ -177,6 +177,9 @@ async function checkMediumWidth(page) {
     const text = textBounds(value), slot = box(value.closest("[data-metric-slot]"));
     if (text.left < slot.left - .5 || text.right > slot.right + .5) problems.push(field + " overruns its slot");
   }
+  const detailText = page.get("#detail").innerText.replace(/\s+/g, " ");
+  requireThat(/Avg queue 1\.333 s\b/.test(detailText), "chat queue caption rounds to at most 3 decimals");
+  requireThat(/1234\.867 tok\/s\b/.test(detailText), "history heading rounds latest throughput to at most 3 decimals");
   const row = page.get('[data-model-id="m0"]');
   requireThat(/128\s+run/i.test(row.innerText) && /1024\s+wait/i.test(row.innerText), "queue counts and labels");
   const walker = page.doc.createTreeWalker(row, page.win.NodeFilter.SHOW_TEXT);
@@ -211,15 +214,15 @@ async function checkResizedValues(page) {
     page.frame.style.width = width + "px";
     await untilShown(() => page.win.innerWidth === width, "viewport reaches requested width");
     await pause();
-    for (const [field, expected] of [
-      ["decode_rate", 1234.8671875], ["prefill_rate", 38.5],
-      ["ttft_seconds", 0.123456789], ["kv_cache_percent", 62.5],
+    for (const [field, expected, formatted] of [
+      ["decode_rate", 1234.8671875, "1234.867"], ["prefill_rate", 38.5, "38.5"],
+      ["ttft_seconds", 0.123456789, "0.123"], ["kv_cache_percent", 62.5, "62.5"],
     ]) {
       const node = page.get('[data-metric="' + field + '"]');
       const visible = node.innerText.trim();
       requireThat(visible && Number.isFinite(Number(visible)) &&
         Math.abs(Number(visible) - expected) <= expected * .005, field + " remains readable after resize");
-      if (width === 1280) requireThat(visible === String(expected), field + " restores available precision");
+      if (width === 1280) requireThat(visible === formatted, field + " restores 3-decimal precision");
       const range = page.doc.createRange();
       range.selectNodeContents(node);
       const boundary = box(node.closest("[data-metric-slot]"));
@@ -238,7 +241,7 @@ async function checkResizedValues(page) {
     }
     requireThat(page.get('[data-model-id="m0"]').getAttribute("aria-pressed") === "true" &&
       page.doc.activeElement.dataset.modelId === "m0" &&
-      page.get("#dashboard").dataset.theme === "moonlight", "resize preserves selection, focus and theme");
+      page.get("#dashboard").dataset.theme === "hologram", "resize preserves selection, focus and theme");
   }
   requireThat(page.win.requests.length === 1, "resizing uses the original subscription");
 }

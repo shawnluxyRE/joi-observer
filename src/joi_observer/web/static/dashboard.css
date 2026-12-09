@@ -5,13 +5,13 @@
 
 :root {
   color-scheme: dark;
-  --background: #080e18;
-  --surface: #0d1522;
-  --line: #2d3b50;
-  --ink: #d4ddeb;
-  --dim: #8a9db5;
+  --background: #15051f;
+  --surface: #200c2e;
+  --line: #58367a;
+  --ink: #f3eef8;
+  --dim: #9b89b5;
   --warning: #ffa45b;
-  --selection: #172b40;
+  --selection: #311748;
   font: 12px/1.55 "Cascadia Code", SFMono-Regular, Consolas, "Liberation Mono", monospace;
   background: var(--background);
   color: var(--ink);
@@ -32,8 +32,8 @@ strong, b { font-weight: 500; }
 #error, #asset-error, #snapshot-wait { color: var(--warning); }
 
 #dashboard {
-  --accent: #7b9fff;
-  --secondary: #e570d0;
+  --accent: #cb94f5;
+  --secondary: #79b4ff;
   width: 100%;
   height: max(100svh, 73em);
   margin: 0;
@@ -46,7 +46,36 @@ strong, b { font-weight: 500; }
   display: grid;
   grid-template: repeat(2, minmax(0, 1fr)) / minmax(0, 1fr);
 }
-#dashboard[data-theme="moonlight"] { --accent: #7ddfff; --secondary: #c6a7ff; }
+#dashboard[data-theme="hologram"] {
+  --background: #080e18;
+  --surface: #0d1522;
+  --line: #2d3b50;
+  --ink: #d4ddeb;
+  --dim: #8a9db5;
+  --accent: #7b9fff;
+  --secondary: #e570d0;
+  --selection: #172b40;
+}
+#dashboard[data-theme="nebula"] {
+  --background: #160218;
+  --surface: #210829;
+  --line: #5d3478;
+  --ink: #f5f0f7;
+  --dim: #9e87b2;
+  --accent: #b884f0;
+  --secondary: #f082b8;
+  --selection: #341347;
+}
+#dashboard[data-theme="amethyst"] {
+  --background: #160218;
+  --surface: #210829;
+  --line: #5d3478;
+  --ink: #f5f0f7;
+  --dim: #9b85af;
+  --accent: #c084fc;
+  --secondary: #e2d4f0;
+  --selection: #341347;
+}
 .accent { color: var(--accent); }
 .secondary { color: var(--secondary); }
 .dim { color: var(--dim); }

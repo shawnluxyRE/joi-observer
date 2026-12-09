@@ -191,11 +191,17 @@ async function checkHistory(page) {
   const paths = () => svg().querySelectorAll("[data-curve]");
   const points = () => svg().querySelectorAll("[data-point]");
   const theme = page.get("#theme");
-  checkChartPaint(page, "rgb(123, 159, 255)");
+  checkChartPaint(page, "rgb(203, 148, 245)");
   checkChartGeometry(page);
-  theme.click();
-  await untilShown(() => page.win.getComputedStyle(paths()[0]).stroke === "rgb(125, 223, 255)", "Moonlight chart");
-  checkChartPaint(page, "rgb(125, 223, 255)");
+  for (const [name, hue] of [
+    ["Hologram", "rgb(123, 159, 255)"],
+    ["Nebula", "rgb(184, 132, 240)"],
+    ["Amethyst", "rgb(192, 132, 252)"],
+  ]) {
+    theme.click();
+    await untilShown(() => page.win.getComputedStyle(paths()[0]).stroke === hue, name + " chart");
+    checkChartPaint(page, hue);
+  }
   requireThat(svg().textContent.includes("60") && !page.get("#detail button"), "read-only 60 s axis");
 
   // Sample 942 leaves the window when its right edge passes 1002. Its
