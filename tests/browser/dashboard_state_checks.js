@@ -54,6 +54,7 @@ async function checkBufferedStream(page) {
   await page.send(setup.old);
   await untilShown(() => waiting() && /waiting for a fresh snapshot/i.test(page.get("#snapshot-wait").innerText),
     "last good picture explicitly marked waiting for fresh data");
+  requireThat(page.get("#snapshot-wait").classList.contains("overlay"), "waiting banner overlays top-center");
   requireThat(hasCpu("12.5") && !hasCpu("17.5") && !shown(page.get("#error")), "old numbers cannot replace good ones");
   await page.send(setup.fresh);
   await untilShown(() => hasCpu("27.5") && !waiting(), "verified, advancing record clears wait");
@@ -65,34 +66,46 @@ async function checkPageLifetime(page) {
   await page.send(setup.sample);
   await untilShown(() => shown(get("#dashboard")) && get("#host").innerText.includes("12.5"), "live before leaving");
   if (setup.scene === "bfcache") {
+    const firstSignal = win.liveSignal;
     win.dispatchEvent(new win.PageTransitionEvent("pagehide", {persisted: true}));
+    requireThat(firstSignal.aborted, "pagehide closes active stream");
     win.dispatchEvent(new win.PageTransitionEvent("pageshow", {persisted: true}));
-  } else {
-    let hidden = true;
-    Object.defineProperty(doc, "hidden", {get: () => hidden});
-    Object.defineProperty(doc, "visibilityState", {get: () => hidden ? "hidden" : "visible"});
-    doc.dispatchEvent(new win.Event("visibilitychange"));
-    // JS was paused, but the original HTTP response may contain a fresh record.
-    win.clockOffset += 15000;
-    if (setup.scene === "hidden-fresh") win.connection.enqueue(new TextEncoder().encode(setup.fresh));
-    if (setup.scene === "hidden-eof") win.connection.close();
-    hidden = false;
-    doc.dispatchEvent(new win.Event("visibilitychange"));
-    requireThat(!shown(get("#dashboard")), "hide stale instruments before processing the original stream");
-    if (setup.scene === "hidden-silent") {
-      await untilShown(() => shown(get("#snapshot-wait")) && /waiting for a fresh snapshot/i.test(get("#snapshot-wait").innerText),
-        "show a visible waiting status while the original stream catches up");
-    }
+    await untilShown(() => win.requests.length === 2, "persisted pageshow opens replacement stream");
+    requireThat(shown(get("#dashboard")) && shown(get("#error")) && get("#error").classList.contains("overlay"),
+      "last snapshot remains visible with top-center banner while reconnecting");
+    await page.send(setup.fresh);
+    await untilShown(() => !shown(get("#error")) && get("#host").innerText.includes("29.5"), "bfcache reconnect recovers");
+    return;
+  }
+  let hidden = true;
+  Object.defineProperty(doc, "hidden", {get: () => hidden});
+  Object.defineProperty(doc, "visibilityState", {get: () => hidden ? "hidden" : "visible"});
+  doc.dispatchEvent(new win.Event("visibilitychange"));
+  // JS was paused, but the original HTTP response may contain a fresh record.
+  win.clockOffset += 15000;
+  if (setup.scene === "hidden-fresh") win.connection.enqueue(new TextEncoder().encode(setup.fresh));
+  if (setup.scene === "hidden-eof") win.connection.close();
+  hidden = false;
+  doc.dispatchEvent(new win.Event("visibilitychange"));
+  requireThat(shown(get("#dashboard")), "keep last snapshot visible while catching up");
+  if (setup.scene === "hidden-silent") {
+    await untilShown(() => shown(get("#snapshot-wait")) && get("#snapshot-wait").classList.contains("overlay") &&
+      /waiting for a fresh snapshot/i.test(get("#snapshot-wait").innerText),
+      "show a visible top-center waiting status while the original stream catches up");
   }
   if (setup.scene === "hidden-fresh") {
     await untilShown(() => shown(get("#dashboard")) && get("#host").innerText.includes("29.5"), "fresh queue resumes");
     requireThat(!shown(get("#error")) && !win.liveSignal.aborted, "healthy response remains open");
+    requireThat(!shown(get("#snapshot-wait")), "the waiting status clears on recovery");
+    requireThat(win.requests.length === 1, "healthy return keeps original stream");
   } else {
-    await untilShown(() => shown(get("#error")) && !shown(get("#dashboard")) && win.liveSignal.aborted,
-      "known failure or silence requires refresh", 3500);
+    await untilShown(() => shown(get("#error")) && get("#error").classList.contains("overlay") &&
+      shown(get("#dashboard")) && !shown(get("#snapshot-wait")),
+      "expired or closed hidden stream shows top-center reconnecting banner over last snapshot", 3500);
+    await untilShown(() => win.requests.length >= 2, "automatic exponential-backoff reconnect fires", 3500);
+    await page.send(setup.fresh);
+    await untilShown(() => !shown(get("#error")) && get("#host").innerText.includes("29.5"), "reconnected stream recovers");
   }
-  requireThat(!shown(get("#snapshot-wait")), "the waiting status clears on recovery or failure");
-  requireThat(win.requests.length === 1, "visibility or page restoration never fetches again");
 }
 
 function checkHardwareAndShell(page, mobile) {
@@ -138,8 +151,14 @@ function checkHardwareAndShell(page, mobile) {
         "both queue counts remain visible on the narrow rail");
     }
   }
-  requireThat(shown(get('header [aria-label="Joi::Observer"]')) && shown(get("nav button[disabled]")) &&
-    /WebUI/i.test(get("nav button[disabled]").innerText), "visible brand and planned service");
+  const wordmark = get('header [aria-label="Joi::Observer"]');
+  const logo = get("header .neon-logo");
+  requireThat(shown(wordmark) && shown(logo) && logo.complete && logo.naturalWidth > 0 &&
+    box(logo).left >= box(wordmark).right - 1 && shown(get("nav button[disabled]")) &&
+    /WebUI/i.test(get("nav button[disabled]").innerText), "visible brand, logo and planned service");
+  const theme = get("#hostline #theme"), clock = get("#hostline time");
+  requireThat(shown(theme) && shown(clock) && box(theme).right <= box(clock).left + 1,
+    "theme switch sits left of UTC clock in hostline");
 }
 
 function visibleMetricText(el) {

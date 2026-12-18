@@ -74,20 +74,20 @@ sequenceDiagram
 
 ## HTTP 契约
 
-生产入口为单 worker Uvicorn 加 `joi_observer.web.app:create_app --factory`，显式启用 lifespan。startup 先取得本版三个静态资源再允许服务页面。包内资源缺失或应用初始化异常时报告 startup.failed 并退出。仅宿主采集服务不可用时，Web 仍可正常启动。ASGI 消息边界与数据行边界独立。
+生产入口为单 worker Uvicorn 加 `joi_observer.web.app:create_app --factory`，显式启用 lifespan。startup 先取得本版四个静态资源再允许服务页面。包内资源缺失或应用初始化异常时报告 startup.failed 并退出。仅宿主采集服务不可用时，Web 仍可正常启动。ASGI 消息边界与数据行边界独立。
 
-一次启动固定一份 index.html 模板、dashboard.css 和 dashboard.js，使用同一个 64 位小写十六进制发布标识 release。任意一件资源改变，新版便使用不同标识。路由持有启动时的字节，HTML 中的两个资源 URL 引用本标识。收到旧 HTML 的用户只会取得对应版本的文件或资源错误，刷新可取得新版。三个文件均来自包内固定位置。已有浏览器按 HTTP/1.1 建立长流的容量和部署前提见[部署契约](web-deployment.md)。
+一次启动固定一份 index.html 模板、dashboard.css、dashboard.js 和 logo.svg，使用同一个 64 位小写十六进制发布标识 release。任意一件资源改变，新版便使用不同标识。路由持有启动时的字节，HTML 中的三个资源 URL 引用本标识。收到旧 HTML 的用户只会取得对应版本的文件或资源错误，刷新可取得新版。四个文件均来自包内固定位置。已有浏览器按 HTTP/1.1 建立长流的容量和部署前提见[部署契约](web-deployment.md)。
 
 | 请求 | 成功行为 | 边界 |
 | --- | --- | --- |
 | `GET /` | UTF-8 HTML，`Cache-Control: no-cache`，立即显示加载态 | 文档声明本版的资源 URL。首屏不建立 IPC |
-| `GET /static/<release>/dashboard.css`、`…/dashboard.js` | 当前版本的固定两件资源，正确 MIME，`Cache-Control: public, max-age=31536000, immutable` | 旧版、未知版本及未登记文件均 404、no-store，不回退到本版内容。文档中的启动器独立报告错误 |
+| `GET /static/<release>/dashboard.css`、`…/dashboard.js`、`…/logo.svg` | 当前版本的固定三件资源，正确 MIME，`Cache-Control: public, max-age=31536000, immutable` | 旧版、未知版本及未登记文件均 404、no-store，不回退到本版内容。文档中的启动器独立报告错误 |
 | `GET /api/live` | 取得经过验证的新鲜首帧后返回 200，`Content-Type: application/x-ndjson`、`Cache-Control: no-store`，每个完整 JSON 后跟一个 LF | 无查询参数。只向当前 HTTP 请求交付本次宿主连接的后续帧 |
 | 错误请求 | 未知路径 404，已知路径的其他方法 405 并声明 `Allow: GET`；携带数据查询参数返回 400 | 在建立订阅前结束。无动态文件目录、代理目标、控制对象或历史查询路由 |
 
 实时流的 200 在提交响应头时给出唯一的标准 Date（IMF-fixdate）和唯一的 `X-Joi-Sent-At`。前者取当前 UTC，供页眉估算时间。后者取同一提交时刻的宿主单调秒，用可往返到 float 的有限非负 ASCII 数字表示，供浏览器判断新鲜度。部署示例关闭 Uvicorn 自动 Date，避免实时流出现重复头。对首页、资源和错误页，由通用 HTTP 响应路径按标准补上日期。页面校时只消费实时响应，验收无需逐个路由检查日期的生成方式。
 
-首帧前失败返回 503、`no-store` 和固定简短正文（例如 `Snapshot unavailable.`）。已开始的 200 响应发生故障时结束流，浏览器将任意 EOF 作为本次数据连接终止。页面显示本地固定错误文案，提示刷新；既有仪表和图表退出实时画面。Web 容器未启动或不可达时，尚未获取页面的浏览器使用自身的连接失败提示。
+首帧前失败返回 503、`no-store` 和固定简短正文（例如 `Snapshot unavailable.`）。已开始的 200 响应发生故障时结束流，浏览器将任意 EOF 作为本次数据连接终止。默认启用指数退避自动重连（2s → 4s → 8s → 16s → 30s，含 ±20% 抖动）：已渲染过实时画面时保留上一帧快照，并在页面顶部中间叠加醒目状态条提示断连与重连倒计时（支持手动点击 Retry 或刷新立即重试）；尚无快照时在加载区显示重连提示；资源缺失时由启动器按同样退避自动刷新整页。Web 容器未启动或不可达时，尚未获取页面的浏览器使用自身的连接失败提示。
 
 ## 一条宿主订阅如何服务多个页面
 
@@ -109,7 +109,7 @@ sequenceDiagram
 | 历史的显示时刻 | 浏览器从最近可信发布估计宿主当前时间，用上次已显示的右缘作下限；时钟超前时允许短暂停步，历史窗按秒推进、过期点不重现。连续有效段平滑穿过真实样本，实际算法与边界见[曲线设计](web-dashboard.md#近-60-秒曲线) |
 | 页眉时钟 | 收到 live 响应头时用 Date 锚定连接时校准的估计 UTC。HTTP 日期量化到秒且包含传输迟延。长会话内宿主后续校时不会自动反映，刷新时重新校准。缺头或非法时显示未知 |
 
-每个文档对数据使用一次 `fetch('/api/live', {mode:'same-origin', redirect:'error', signal})`；遇 3xx 直接进入同一刷新错误流程。遇 503、错误 MIME、无法读取的流、非法记录、超时或 EOF 时终止读取并停止更新，清除计时器和失效视图。网络恢复通知、切换标签页、操作模型和主题均不能再次建连。不同文档不经 cookie、共享存储或服务端用户记录交换主题、模型和错误状态。部署地址、组权限、HTTP 服务器与内网访问责任见[容器设计](web-deployment.md)。
+每次连接尝试使用一次 `fetch('/api/live', {mode:'same-origin', redirect:'error', signal})`；遇 3xx、503、错误 MIME、无法读取的流、非法记录、超时或 EOF 时终止该次读取，暂停 1 秒时钟步进，并由前端视图按指数退避（2s 起步、上限 30s、±20% 抖动）自动发起新的 `GET /api/live`；后端桥在新请求到达时按既有规则开启新一次 IPC 尝试，无需改动单向只读边界。操作模型和主题不触发重连；网络恢复（`online`）或切回前台在最小 1 秒冷却后可立即触发重连。不同文档不经 cookie、共享存储或服务端用户记录交换主题、模型和重连状态（仅启动器在资源加载失败时可选使用同标签 `sessionStorage` 计数退避刷新）。部署地址、组权限、HTTP 服务器与内网访问责任见[容器设计](web-deployment.md)。
 
 ## 验证入口
 

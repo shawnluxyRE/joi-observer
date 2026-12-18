@@ -18,7 +18,7 @@ def test_boot_stops_before_live_fetch(tmp_path, case):
     directory = tmp_path / "static" / release
     directory.mkdir(parents=True)
     missing_asset = {"missing stylesheet": "dashboard.css", "missing script": "dashboard.js"}.get(case)
-    for name in ("dashboard.js", "dashboard.css"):
+    for name in ("dashboard.js", "dashboard.css", "logo.svg"):
         if name == missing_asset:
             continue
         (directory / name).write_bytes(assets.joinpath(name).read_bytes())

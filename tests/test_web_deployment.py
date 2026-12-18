@@ -121,7 +121,7 @@ def test_installed_web_package_declares_its_dashboard_resources():
                 paths.update(root.glob(pattern))
         return paths
 
-    resources = {roots[-1] / "static" / name for name in ("index.html", "dashboard.css", "dashboard.js")}
+    resources = {roots[-1] / "static" / name for name in ("index.html", "dashboard.css", "dashboard.js", "logo.svg")}
     assert all(path.is_file() for path in resources)
     included = declared("package-data") - declared("exclude-package-data")
     missing = sorted(path.name for path in resources - included)

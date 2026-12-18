@@ -4,7 +4,7 @@ dev-1 / REQ-002，v1.6，2026-11-20。Web 独立运行在采集宿主机上的�
 
 ## 进程与部署参数
 
-目标为 Ubuntu Server 24.04 amd64。宿主准备 rootful Docker Engine、Buildx 和 Compose v2。宿主运维脚本使用基础安装已经提供的 `python3`。镜像安装项目的 `web` extra 和随包的 HTML、CSS、JS。页面使用本地等宽字体。
+目标为 Ubuntu Server 24.04 amd64。宿主准备 rootful Docker Engine、Buildx 和 Compose v2。宿主运维脚本使用基础安装已经提供的 `python3`。镜像安装项目的 `web` extra 和随包的 HTML、CSS、JS 与 SVG 徽标。页面使用本地等宽字体。
 
 | 项目 | 生效值和职责 |
 | --- | --- |
@@ -21,7 +21,7 @@ Web 启动时加载静态资源，即使采集服务暂时不可用也能提供�
 
 ## 构建输入与镜像内容
 
-构建从选定的 Git 提交导出一次。输入仅含 Python 源文件、公开配置示例、三个 Web 资源、`README.md`、`pyproject.toml`、`uv.lock` 和 Web 配方。部署参数、用户配置、工作树的未提交文件和证据目录均在归档外。公开输入直接通过标准输入交给构建器，镜像也不需要访问主机的工作目录。
+构建从选定的 Git 提交导出一次。输入仅含 Python 源文件、公开配置示例、四个 Web 资源、`README.md`、`pyproject.toml`、`uv.lock` 和 Web 配方。部署参数、用户配置、工作树的未提交文件和证据目录均在归档外。公开输入直接通过标准输入交给构建器，镜像也不需要访问主机的工作目录。
 
 在镜像构建阶段以 Python 3.12+ 使用独立安装步骤 `RUN uv sync --locked --no-dev --extra web --no-editable`，将安装得到的虚拟环境保留为运行环境，并将其 bin 目录置于 PATH 首位。所选提交中的锁须包含 Uvicorn 及其依赖，过期的锁应使构建失败。当前宿主开发锁中的 registry 指向 `.pytest_cache/offline_wheels`。R4 在同步 Web extra 时须将部署依赖改为构建环境可提供的锁定来源，不将开发测试缓存复制进镜像。构建依赖由部署环境提供。随包资源继续由 setuptools package-data 声明，运行时通过已安装包读取。
 
@@ -29,7 +29,7 @@ Web 启动时加载静态资源，即使采集服务暂时不可用也能提供�
 
 管理员在提供 REQ-002 成品的发行提交中运行[发布脚本](../../deploy/publish-web.sh)。首次发布录入内网 IPv4、端口和由宿主组查得的读者 GID，保存在 `/etc/joi-observer/web/.env`。以后使用同一命令升级。首次配置、发布及人工恢复命令见 [README](../../README.md#同机-web-看板)。
 
-脚本为每次构建创建独立候选目录，从当前 HEAD 提交导出公开构建输入，镜像标签为 `joi-observer-web:<完整Git提交SHA>`。Compose 读取站点参数一次，并在 `compose.json` 中固定实际构建的镜像 ID。候选启动、权限核对和人工恢复共用该配置；同一提交重建失败时，仍能按原镜像 ID 恢复上次成功版本。构建返回的镜像 ID 必须有效；运行容器的 ASGI 工厂及首页和两件静态资源均通过冒烟后，才将 `current` 指向该候选版本。
+脚本为每次构建创建独立候选目录，从当前 HEAD 提交导出公开构建输入，镜像标签为 `joi-observer-web:<完整Git提交SHA>`。Compose 读取站点参数一次，并在 `compose.json` 中固定实际构建的镜像 ID。候选启动、权限核对和人工恢复共用该配置；同一提交重建失败时，仍能按原镜像 ID 恢复上次成功版本。构建返回的镜像 ID 必须有效；运行容器的 ASGI 工厂及首页和三件静态资源均通过冒烟后，才将 `current` 指向该候选版本。
 
 现场依次执行发布或恢复。脚本持有 `/etc/joi-observer/web/publish.lock` 的独占文件锁，覆盖配置、构建、验证、发布指针切换和清理；重叠发布直接报错退出。替换容器期间看板会短暂中断。构建、启动或验证失败时 `current` 仍指向上次通过核对的版本，不执行镜像清理，保留该版本的恢复能力。首次发布失败可从脚本输出找到候选目录，排错后重新发布。修改站点 `.env` 后重新发布以采用新参数。
 

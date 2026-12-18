@@ -22,7 +22,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 joi_observer = ["examples/*.yaml"]
-"joi_observer.web" = ["static/index.html", "static/dashboard.css", "static/dashboard.js"]
+"joi_observer.web" = ["static/index.html", "static/dashboard.css", "static/dashboard.js", "static/logo.svg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

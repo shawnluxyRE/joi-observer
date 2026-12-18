@@ -58,12 +58,14 @@ async function observe() {
   if (setup.scene === "initial-failure") {
     const failed = await openPage(true);
     const error = failed.get("#error");
-    await untilShown(() => shown(error) && /refresh/i.test(error.innerText) && !shown(failed.get("#loading")),
-      "initial 503 must leave an explicit refresh-only error page");
-    const other = await openPage();
-    await other.send(setup.sample);
-    await untilShown(() => shown(other.get("#dashboard")) && shown(error) && !shown(failed.get("#dashboard"))
-      && failed.win.requests.length === 1, "another successful open cannot unlock an initial error");
+    await untilShown(() => shown(error) && /reconnecting/i.test(error.innerText) && !shown(failed.get("#loading")),
+      "initial 503 shows reconnecting error status before any snapshot");
+    requireThat(!shown(failed.get("#dashboard")) && !error.classList.contains("overlay"),
+      "no overlay banner before a snapshot has rendered");
+    failed.win.failLive = false;
+    await untilShown(() => failed.win.requests.length >= 2, "initial failure retries automatically", 3500);
+    await failed.send(setup.sample);
+    await untilShown(() => shown(failed.get("#dashboard")) && !shown(error), "initial failure recovers automatically");
     return;
   }
   const a = await openPage();
@@ -228,19 +230,16 @@ async function observe() {
     return;
   }
   win.connection.close();
-  await untilShown(() => shown(get("#error")) && !shown(section), "lost stream hides all live metrics");
-  const second = await openPage();
-  await second.send(setup.next);
-  await untilShown(() => shown(second.get("#dashboard")) && shown(get("#error")) && win.requests.length === 1,
-    "another page reopening cannot revive a failed document");
-  const reloaded = new Promise(resolve => a.frame.addEventListener("load", resolve, {once: true}));
-  a.frame.contentWindow.location.reload();
-  await reloaded;
-  const fresh = a.frame.contentWindow;
-  await untilShown(() => fresh.requests?.length === 1, "refreshed page starts fetching");
-  requireThat(fresh.requests.join() === "/api/live", "reload starts one new document request");
-  fresh.connection.enqueue(new TextEncoder().encode(setup.next));
-  await untilShown(() => shown(fresh.document.querySelector("#dashboard")), "fresh document recovers");
+  const error = get("#error");
+  await untilShown(() => shown(error) && error.classList.contains("overlay") && shown(section),
+    "lost stream keeps last snapshot visible with top-center overlay banner");
+  const bannerBox = box(error);
+  const centerDiff = Math.abs((bannerBox.left + bannerBox.right) / 2 - win.innerWidth / 2);
+  requireThat(bannerBox.top <= 30 && centerDiff <= 2, "status banner sits at top-center");
+  await untilShown(() => win.requests.length >= 2, "outage triggers automatic exponential-backoff reconnect", 3500);
+  await a.send(setup.next);
+  await untilShown(() => !shown(error) && shown(section) && text("#host").includes("17.5"),
+    "reconnected stream clears overlay banner and updates dashboard");
 }
 
 window.addEventListener("load", async () => {
