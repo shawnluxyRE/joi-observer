@@ -70,15 +70,15 @@ class WebApplication:
                        send: Callable[[dict], Awaitable[None]]) -> None:
         """Dispatch one ASGI request or the worker lifespan.
 
-        Startup loads the three package resources and freezes their release. A
+        Startup loads the four package resources and freezes their release. A
         resource or initialization error fails startup. Host IPC is opened only
         by a live GET. Shutdown awaits the bridge's tasks and the IPC client's
         bounded close through bridge.close(). Report shutdown.failed if this
         Web-owned operation raises or misses its deadline.
 
-        GET / returns no-cache HTML referencing the release's CSS and JS. The
-        release is a 64-character lowercase hex identifier that changes with
-        any of the three assets. Serve matching fixed asset routes with the
+        GET / returns no-cache HTML referencing the release's CSS, JS and logo.
+        The release is a 64-character lowercase hex identifier that changes with
+        any of the four assets. Serve matching fixed asset routes with the
         published immutable cache policy. Unknown assets and routes return
         404, other methods on known routes return 405 (Allow: GET), and a
         query on /api/live returns 400. These routes never subscribe.
@@ -151,7 +151,7 @@ class WebApplication:
     def _load_assets(self):
         root = self.asset_root if self.asset_root is not None else files(__package__).joinpath("static")
         assets = {name: root.joinpath(name).read_bytes()
-                  for name in ("index.html", "dashboard.css", "dashboard.js")}
+                  for name in ("index.html", "dashboard.css", "dashboard.js", "logo.svg")}
         digest = sha256()
         for body in assets.values():
             digest.update(len(body).to_bytes(8, "big"))
@@ -162,6 +162,7 @@ class WebApplication:
             "/": (html, b"text/html; charset=utf-8", b"no-cache"),
             f"/static/{release}/dashboard.css": (assets["dashboard.css"], b"text/css; charset=utf-8", _IMMUTABLE),
             f"/static/{release}/dashboard.js": (assets["dashboard.js"], b"text/javascript; charset=utf-8", _IMMUTABLE),
+            f"/static/{release}/logo.svg": (assets["logo.svg"], b"image/svg+xml", _IMMUTABLE),
         }
 
     async def _lifespan(self, receive, send):

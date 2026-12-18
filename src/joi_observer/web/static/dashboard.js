@@ -622,23 +622,48 @@ function drawHistory(svg, history, field, rightEdge, title) {
   svg.replaceChildren(content);
 }
 
-/** Own the selected model id, theme and current complete frame of one page. */
+const retryInitialMs = 2000;
+const retryMaxMs = 30000;
+const retryJitter = 0.2;
+const retryCooldownMs = 1000;
+
+/** Own the selected model id, theme, reconnect lifecycle and current complete frame of one page. */
 class Dashboard {
-  constructor(page, feed) {
+  constructor(page, feedOrFactory = () => new LiveFeed(), {
+    now = null,
+    schedule = null,
+    cancel = null,
+    random = Math.random,
+  } = {}) {
     this.page = page;
     this.win = page.defaultView;
-    this.feed = feed;
+    this.initialFeed = typeof feedOrFactory === "function" ? null : feedOrFactory;
+    this.feedFactory = typeof feedOrFactory === "function" ? feedOrFactory : () => new LiveFeed();
+    this.now = now ?? (() => this.win.performance.now());
+    this.schedule = schedule ?? ((cb, ms) => this.win.setTimeout(cb, ms));
+    this.cancel = cancel ?? (id => this.win.clearTimeout(id));
+    this.random = random;
+    this.feed = null;
     this.dashboard = page.getElementById("dashboard");
     this.selected = null;
     this.visibleModels = [];
     this.frame = null;
     this.clock = null;
+    this.connectionAnchored = false;
     this.histories = new Map();
     this.closed = false;
+    this.suspended = false;
+    this.reconnecting = false;
+    this.retryAttempt = 0;
+    this.retryTimer = null;
+    this.countdownTimer = null;
+    this.retryAt = null;
+    this.lastAttemptAt = null;
+    this.wakeLock = null;
   }
 
-  /** Takes over from the boot loader and binds one subscription, selection
-   * and theme to this document. Leaving or losing the stream retires the view.
+  /** Takes over from the boot loader and binds automatic exponential-backoff
+   * reconnection, selection and theme to this document.
    */
   start() {
     if (this.events) return;
@@ -646,14 +671,36 @@ class Dashboard {
     const options = {signal: this.events.signal};
     this.tracks = Object.fromEntries(Array.from(this.dashboard.querySelectorAll("[data-list-body]"),
       node => [node.dataset.listBody, node]));
-    this.win.addEventListener("pagehide", () => this.end(), options);
+    this.win.addEventListener("pagehide", () => this.suspend(), options);
+    this.win.addEventListener("pageshow", event => {
+      if (event.persisted && this.suspended) this.resumeFromPageShow();
+    }, options);
+    this.win.addEventListener("online", () => {
+      if (this.reconnecting && this.retryTimer !== null && !this.suspended) {
+        this.retryAttempt = 0;
+        this.retrySoon();
+      }
+    }, options);
     this.page.addEventListener("visibilitychange", () => {
-      if (this.feed.setVisible(!this.page.hidden)) {
-        this.dashboard.hidden = true;
-        this.byId("snapshot-wait").hidden = false;
+      if (this.closed || this.suspended) return;
+      const visible = !this.page.hidden;
+      if (visible) this.requestWakeLock();
+      else this.releaseWakeLock();
+      if (this.feed) {
+        if (this.feed.setVisible(visible)) {
+          this.stopClockTimer();
+          this.showWaiting(true);
+        }
+      } else if (visible && this.reconnecting && this.retryTimer !== null) {
+        this.retrySoon();
       }
     }, options);
     this.byId("theme").addEventListener("click", () => this.toggleTheme(), options);
+    this.byId("retry")?.addEventListener("click", () => {
+      if (this.closed || this.suspended || !this.reconnecting || this.feed) return;
+      this.retryAttempt = 0;
+      this.connect();
+    }, options);
     this.tracks.model.addEventListener("click", event => {
       const button = event.target.closest("[data-model-id]");
       if (button) this.select(button.dataset.modelId);
@@ -664,20 +711,230 @@ class Dashboard {
     });
     for (const track of Object.values(this.tracks)) this.observer.observe(track);
     this.observer.observe(this.byId("detail"));
-    this.feed.start((frame, at, utc) => this.install(frame, at, utc), () => this.end(),
-      waiting => { this.byId("snapshot-wait").hidden = !waiting; });
-    this.feed.setVisible(!this.page.hidden);
+    if (!this.page.hidden) this.requestWakeLock();
+    this.connect();
   }
 
   byId(id) { return this.page.getElementById(id); }
 
-  install(frame, at, utc) {
+  createFeed() {
+    if (this.initialFeed !== null) {
+      const feed = this.initialFeed;
+      this.initialFeed = null;
+      return feed;
+    }
+    return this.feedFactory();
+  }
+
+  clearRetryTimers() {
+    if (this.retryTimer !== null) {
+      this.cancel(this.retryTimer);
+      this.retryTimer = null;
+    }
+    if (this.countdownTimer !== null) {
+      this.cancel(this.countdownTimer);
+      this.countdownTimer = null;
+    }
+    this.retryAt = null;
+  }
+
+  stopClockTimer() {
+    if (this.timer !== undefined) {
+      this.win.clearInterval(this.timer);
+      this.timer = undefined;
+    }
+  }
+
+  startClockTimer() {
+    if (this.timer === undefined) {
+      this.timer = this.win.setInterval(() => {
+        if (!this.dashboard.hidden && !this.reconnecting) this.updateTime();
+      }, 1000);
+    }
+  }
+
+  setStatusText(id, text) {
+    const node = this.byId(id);
+    if (!node) return;
+    const label = node.querySelector(".status-text") ?? node;
+    label.textContent = text;
+  }
+
+  showWaiting(waiting) {
+    const node = this.byId("snapshot-wait");
+    if (!node) return;
+    if (!waiting || this.reconnecting) {
+      node.hidden = true;
+      node.classList.remove("overlay");
+      return;
+    }
+    node.classList.toggle("overlay", this.frame !== null);
+    node.hidden = false;
+  }
+
+  updateDisconnectBanner(connecting = false) {
+    const node = this.byId("error");
+    if (!node) return;
+    const hasSnapshot = this.frame !== null;
+    node.classList.toggle("overlay", hasSnapshot);
+    const prefix = hasSnapshot ? "DISCONNECTED · " : "Connection lost · ";
+    let suffix;
+    if (connecting) {
+      suffix = "Reconnecting…";
+    } else if (this.retryAt !== null) {
+      const seconds = Math.max(1, Math.ceil((this.retryAt - this.now()) / 1000));
+      suffix = `Reconnecting in ${seconds}s…`;
+    } else {
+      suffix = "Refresh this page to retry.";
+    }
+    this.setStatusText("error", prefix + suffix);
+    const retryButton = this.byId("retry");
+    if (retryButton) {
+      retryButton.hidden = false;
+      retryButton.disabled = connecting;
+    }
+    node.hidden = false;
+  }
+
+  connect() {
+    if (this.closed || this.suspended) return;
+    this.clearRetryTimers();
+    if (this.feed) {
+      this.feed.close();
+      this.feed = null;
+    }
+    this.connectionAnchored = false;
+    this.lastAttemptAt = this.now();
+    if (this.reconnecting) this.updateDisconnectBanner(true);
+    const feed = this.createFeed();
+    this.feed = feed;
+    feed.start(
+      (frame, at, utc) => {
+        if (feed === this.feed) this.install(frame, at, utc);
+      },
+      () => {
+        if (feed === this.feed) this.handleDisconnect();
+      },
+      waiting => {
+        if (feed === this.feed) this.showWaiting(waiting);
+      },
+    );
+    feed.setVisible(!this.page.hidden);
+  }
+
+  nextRetryDelayMs() {
+    const base = Math.min(retryMaxMs, retryInitialMs * (2 ** Math.min(this.retryAttempt, 10)));
+    const factor = 1 + (this.random() * 2 - 1) * retryJitter;
+    return Math.round(Math.min(retryMaxMs, Math.max(retryCooldownMs, base * factor)));
+  }
+
+  scheduleCountdownTick() {
+    if (this.countdownTimer !== null) {
+      this.cancel(this.countdownTimer);
+      this.countdownTimer = null;
+    }
+    if (this.closed || this.suspended || !this.reconnecting || this.retryAt === null) return;
+    const remaining = this.retryAt - this.now();
+    if (remaining <= 0) return;
+    const step = remaining % 1000 || 1000;
+    this.countdownTimer = this.schedule(() => {
+      this.countdownTimer = null;
+      if (this.closed || this.suspended || !this.reconnecting || this.retryAt === null) return;
+      this.updateDisconnectBanner(false);
+      this.scheduleCountdownTick();
+    }, Math.min(remaining, step));
+  }
+
+  scheduleReconnect(delayMs) {
+    this.clearRetryTimers();
+    this.retryAt = this.now() + delayMs;
+    this.updateDisconnectBanner(false);
+    this.retryTimer = this.schedule(() => {
+      this.retryTimer = null;
+      this.connect();
+    }, delayMs);
+    this.scheduleCountdownTick();
+  }
+
+  retrySoon() {
+    const elapsed = this.lastAttemptAt === null ? retryCooldownMs : this.now() - this.lastAttemptAt;
+    const wait = Math.max(0, retryCooldownMs - elapsed);
+    if (wait === 0) this.connect();
+    else this.scheduleReconnect(wait);
+  }
+
+  handleDisconnect() {
+    if (this.closed || this.suspended) return;
+    this.feed = null;
+    this.reconnecting = true;
+    this.stopClockTimer();
+    this.showWaiting(false);
+    this.byId("loading").hidden = true;
+    if (this.frame === null) this.dashboard.hidden = true;
+    const delay = this.nextRetryDelayMs();
+    this.retryAttempt += 1;
+    this.scheduleReconnect(delay);
+  }
+
+  suspend() {
+    if (this.closed || this.suspended) return;
+    this.suspended = true;
+    this.clearRetryTimers();
+    this.stopClockTimer();
+    this.releaseWakeLock();
+    if (this.feed) {
+      this.feed.close();
+      this.feed = null;
+    }
+    this.showWaiting(false);
+  }
+
+  resumeFromPageShow() {
     if (this.closed) return;
+    this.suspended = false;
+    this.reconnecting = true;
+    this.retryAttempt = 0;
+    if (!this.page.hidden) this.requestWakeLock();
+    this.connect();
+  }
+
+  requestWakeLock() {
+    const request = this.win.navigator?.wakeLock?.request;
+    if (typeof request !== "function" || this.wakeLock) return;
+    Promise.resolve(request.call(this.win.navigator.wakeLock, "screen")).then(sentinel => {
+      if (this.closed || this.suspended || this.page.hidden) {
+        sentinel?.release?.().catch?.(() => {});
+        return;
+      }
+      this.wakeLock = sentinel;
+      sentinel?.addEventListener?.("release", () => {
+        if (this.wakeLock === sentinel) this.wakeLock = null;
+      }, {once: true});
+    }).catch(() => {});
+  }
+
+  releaseWakeLock() {
+    const sentinel = this.wakeLock;
+    this.wakeLock = null;
+    sentinel?.release?.().catch?.(() => {});
+  }
+
+  install(frame, at, utc) {
+    if (this.closed || this.suspended) return;
+    this.clearRetryTimers();
+    this.retryAttempt = 0;
+    this.reconnecting = false;
+    try { this.win.sessionStorage?.removeItem("joi-observer:boot-retry"); } catch {}
+    if (this.frame && this.frame.instance_id !== frame.instance_id) this.histories.clear();
     this.frame = frame;
     this.utcAt = utc;
     this.receivedAt = at;
-    if (!this.clock) this.clock = new HistoryWindowClock(frame.published_at, at);
-    else this.clock.publish(frame.published_at, at);
+    if (!this.connectionAnchored || !this.clock) {
+      this.clock = new HistoryWindowClock(frame.published_at, at);
+      this.connectionAnchored = true;
+    } else {
+      this.clock.publish(frame.published_at, at);
+    }
     this.objects = new Map();
     const histories = new Map();
     for (const obj of frame.snapshot.objects) {
@@ -692,26 +949,38 @@ class Dashboard {
     this.gpus = gpuAssignments(this.cards, frame.metadata.models);
     this.dashboard.hidden = false;
     this.byId("loading").hidden = true;
+    this.showWaiting(false);
+    const error = this.byId("error");
+    error.hidden = true;
+    error.classList.remove("overlay");
     this.render();
-    if (this.timer === undefined) {
-      this.timer = this.win.setInterval(() => {
-        if (!this.dashboard.hidden) this.updateTime();
-      }, 1000);
-    }
+    this.startClockTimer();
   }
 
   end() {
     if (this.closed) return;
     this.closed = true;
+    this.suspended = false;
+    this.reconnecting = false;
     this.histories.clear();
-    this.feed.close();
-    this.events.abort();
-    this.observer.disconnect();
-    this.win.clearInterval(this.timer);
-    this.byId("snapshot-wait").hidden = true;
+    this.clearRetryTimers();
+    this.stopClockTimer();
+    this.releaseWakeLock();
+    if (this.feed) {
+      this.feed.close();
+      this.feed = null;
+    }
+    this.events?.abort();
+    this.observer?.disconnect();
+    this.showWaiting(false);
     this.byId("loading").hidden = true;
     this.dashboard.hidden = true;
-    this.byId("error").hidden = false;
+    const error = this.byId("error");
+    error.classList.remove("overlay");
+    this.setStatusText("error", "Connection lost. Refresh this page to retry.");
+    const retryButton = this.byId("retry");
+    if (retryButton) retryButton.hidden = true;
+    error.hidden = false;
   }
 
   handleKey(event) {
@@ -750,11 +1019,10 @@ class Dashboard {
   render(focusSelected = false) {
     const focused = this.page.activeElement?.dataset.modelId;
     const {metadata} = this.frame;
-    const host = element("span", "ellipsis", metadata.hostname, element("span", "dim", " / " + metadata.system));
+    const host = this.byId("host-identity");
+    host.replaceChildren(metadata.hostname, element("span", "dim", " / " + metadata.system));
     host.title = metadata.hostname + " / " + metadata.system;
-    this.time = element("time", "dim");
-    this.time.title = "Estimated host UTC at connection";
-    this.byId("hostline").replaceChildren(host, this.time);
+    this.time = this.byId("host-time");
     this.renderHost();
     this.renderStorage(metadata.mount_points);
     this.renderDocker(metadata.containers);

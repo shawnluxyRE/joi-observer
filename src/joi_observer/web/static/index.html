@@ -7,29 +7,82 @@
   <script>
     /** The HTML shell owns startup even if its versioned JS or CSS never arrives. */
     class DashboardBoot {
-      /** Optional ports supply resource readiness and a monotonic millisecond clock. */
-      constructor(page, {whenAssetsReady = null, now = () => performance.now()} = {}) {
+      /** Optional ports supply resource readiness, retry reload and clocks. */
+      constructor(page, {whenAssetsReady = null, now = () => performance.now(),
+                         reload = null, schedule = null, cancel = null, random = Math.random} = {}) {
         this.page = page;
         this.whenAssetsReady = whenAssetsReady;
         this.now = now;
+        this.reload = reload;
+        this.schedule = schedule;
+        this.cancel = cancel;
+        this.random = random;
       }
-      /** Own pagehide and the absolute deadline until the view takes over. */
+      /** Own pagehide, boot timeout and automatic reload until the view takes over. */
       start() {
         if (this.started) return;
         this.started = true;
         const doc = this.page, win = doc.defaultView;
+        const schedule = this.schedule ?? win.setTimeout.bind(win);
+        const cancel = this.cancel ?? win.clearTimeout.bind(win);
+        const doReload = this.reload ?? (() => win.location.reload());
         const deadline = this.now() + 8000;
         const listeners = new AbortController();
         const options = {signal: listeners.signal};
-        let retired = false, stylesheetObserver;
+        let retired = false, stylesheetObserver, reloadTimer = null;
 
+        const readAttempt = () => {
+          try {
+            const value = Number(win.sessionStorage?.getItem("joi-observer:boot-retry") || 0);
+            return Number.isInteger(value) && value >= 0 ? value : 0;
+          } catch { return 0; }
+        };
+        const writeAttempt = value => {
+          try {
+            if (value <= 0) win.sessionStorage?.removeItem("joi-observer:boot-retry");
+            else win.sessionStorage?.setItem("joi-observer:boot-retry", String(value));
+          } catch {}
+        };
         const stop = () => {
           retired = true;
-          win.clearTimeout(timer);
+          cancel(timer);
           listeners.abort();
           stylesheetObserver?.disconnect();
         };
-        const fail = (id = "asset-error") => {
+        const cancelReload = () => {
+          if (reloadTimer !== null) {
+            cancel(reloadTimer);
+            reloadTimer = null;
+          }
+        };
+        const scheduleReload = (id = "asset-error") => {
+          cancelReload();
+          const attempt = readAttempt();
+          const base = Math.min(30000, 2000 * (2 ** Math.min(attempt, 10)));
+          const factor = 1 + (this.random() * 2 - 1) * 0.2;
+          const delay = Math.round(Math.min(30000, Math.max(1000, base * factor)));
+          const seconds = Math.max(1, Math.ceil(delay / 1000));
+          const message = (id === "error"
+            ? "Connection lost."
+            : "Dashboard resources unavailable.")
+            + ` Retrying in ${seconds}s… Refresh this page to retry now.`;
+          const applyMessage = () => {
+            const node = doc.getElementById(id);
+            if (!node) return;
+            const text = node.querySelector(".status-text") ?? node;
+            text.textContent = message;
+            const retryButton = node.querySelector("#retry");
+            if (retryButton) retryButton.hidden = true;
+          };
+          if (doc.getElementById(id)) applyMessage();
+          else doc.addEventListener("readystatechange", applyMessage, {once: true});
+          writeAttempt(attempt + 1);
+          reloadTimer = schedule(() => {
+            reloadTimer = null;
+            doReload();
+          }, delay);
+        };
+        const fail = (id = "asset-error", retry = true) => {
           if (retired) return;
           stop();
           // A resource can fail in the head, before the error region is parsed.
@@ -40,25 +93,30 @@
           };
           if (doc.getElementById("dashboard")) show();
           else doc.addEventListener("readystatechange", show, {once: true});
+          win.addEventListener("pagehide", cancelReload);
+          win.addEventListener("pageshow", event => {
+            if (event.persisted) scheduleReload(id);
+          });
+          if (retry) scheduleReload(id);
         };
-        const timer = win.setTimeout(fail, 8000);
-        win.addEventListener("pagehide", () => fail("error"), options);
+        const timer = schedule(() => fail("asset-error", true), 8000);
+        win.addEventListener("pagehide", () => fail("error", false), options);
         const activate = () => {
           if (retired) return;
-          if (this.now() >= deadline) return fail();
-          let feed;
+          if (this.now() >= deadline) return fail("asset-error", true);
+          let dashboard;
           try {
-            feed = new LiveFeed();
             doc.getElementById("loading").textContent = "Connecting to collector…";
-            new Dashboard(doc, feed).start();
+            dashboard = new Dashboard(doc, () => new LiveFeed());
+            dashboard.start();
             stop();
           } catch {
-            feed?.close();
-            fail();
+            dashboard?.end?.();
+            fail("asset-error", true);
           }
         };
         if (this.whenAssetsReady) {
-          Promise.resolve().then(() => this.whenAssetsReady()).then(activate, () => fail());
+          Promise.resolve().then(() => this.whenAssetsReady()).then(activate, () => fail("asset-error", true));
           return;
         }
         // Deferred JS has executed at DOMContentLoaded. The print-media link
@@ -66,12 +124,12 @@
         let domReady = false;
         const check = () => {
           if (!domReady || retired) return;
-          if (typeof Dashboard !== "function" || typeof LiveFeed !== "function") return fail();
+          if (typeof Dashboard !== "function" || typeof LiveFeed !== "function") return fail("asset-error", true);
           const style = doc.querySelector('link[rel="stylesheet"]');
           if (style?.sheet && style.media === "all") activate();
         };
         doc.addEventListener("error", event => {
-          if (event.target.matches?.('link[rel="stylesheet"], script[src]')) fail();
+          if (event.target.matches?.('link[rel="stylesheet"], script[src]')) fail("asset-error", true);
         }, {capture: true, signal: listeners.signal});
         stylesheetObserver = new MutationObserver(check);
         stylesheetObserver.observe(doc.head, {subtree: true, attributes: true, attributeFilter: ["media"]});
@@ -88,9 +146,9 @@
 </head>
 <body>
   <p id="loading" role="status">Loading dashboard…</p>
-  <p id="asset-error" role="alert" hidden>Dashboard resources unavailable. Refresh this page to retry.</p>
-  <p id="error" role="alert" hidden>Connection lost. Refresh this page to retry.</p>
-  <p id="snapshot-wait" role="status" hidden>Waiting for a fresh snapshot…</p>
+  <p id="asset-error" role="alert" hidden>Dashboard resources unavailable. Retrying automatically — refresh this page to retry now.</p>
+  <div id="error" role="alert" hidden><span class="status-text">Connection lost. Reconnecting… Refresh this page to retry.</span><button type="button" id="retry" class="status-action">Retry</button></div>
+  <div id="snapshot-wait" role="status" hidden><span class="status-text">Waiting for a fresh snapshot…</span></div>
   <main id="dashboard" aria-label="Joi::Observer" data-theme="twilight" hidden>
     <div class="upper">
       <header>
@@ -100,9 +158,15 @@
 <span class="secondary">▝▙▄▛ ▀▄▄▀ ▄█▄ </span><span class="dim">▀ ▀ </span><span class="accent">▀▄▄▀ █▄▄▀ ▄▄▄▀ ▀▄▄▄ █     ▀▄▀  ▀▄▄▄ █    </span></pre>
           <span aria-hidden="true" class="compact-brand"><span class="secondary">Joi</span><span class="dim">::</span><span class="accent">Observer</span></span>
         </div>
-        <button type="button" id="theme" aria-label="Theme: Twilight. Switch to Hologram">Theme: Twilight ↔</button>
+        <img class="neon-logo" src="/static/__JOI_RELEASE__/logo.svg" alt="" aria-hidden="true">
       </header>
-      <div id="hostline"></div>
+      <div id="hostline">
+        <span id="host-identity" class="ellipsis"></span>
+        <span class="hostline-meta">
+          <button type="button" id="theme" aria-label="Theme: Twilight. Switch to Hologram" aria-pressed="true">Theme: Twilight ↔</button>
+          <time id="host-time" class="dim" title="Estimated host UTC at connection"></time>
+        </span>
+      </div>
       <div class="hardware-grid">
         <fieldset id="gpu"><legend>GPU FABRIC</legend><div data-list-body="gpu"></div></fieldset>
         <div class="host-stack">

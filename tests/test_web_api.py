@@ -189,9 +189,10 @@ def test_startup_and_packaged_assets_are_available_without_ipc_or_login():
                 assert status == 200 and b"text/html" in headers[b"content-type"]
                 assert b"no-cache" in headers[b"cache-control"]
                 document = await request.finish()
-            release, = set(re.findall(rb"/static/([a-f0-9]{64})/dashboard\.(?:js|css)", document))
+            release, = set(re.findall(rb"/static/([a-f0-9]{64})/(?:dashboard\.(?:js|css)|logo\.svg)", document))
             assert b"__JOI_RELEASE__" not in document
-            for name, media in (("dashboard.css", b"text/css"), ("dashboard.js", b"javascript")):
+            for name, media in (("dashboard.css", b"text/css"), ("dashboard.js", b"javascript"),
+                                ("logo.svg", b"image/svg+xml")):
                 path = f"/static/{release.decode()}/{name}"
                 assert path.encode() in document
                 async with HttpRequest(app, path) as request:
@@ -213,13 +214,13 @@ def test_releases_do_not_mix_even_when_the_directory_changes_between_requests(tm
         async with HttpRequest(app, "/") as request:
             assert (await request.response())[0] == 200
             document = await request.finish()
-        release, = set(re.findall(rb"/static/([a-f0-9]{64})/dashboard\.(?:js|css)", document))
+        release, = set(re.findall(rb"/static/([a-f0-9]{64})/(?:dashboard\.(?:js|css)|logo\.svg)", document))
         return release.decode()
 
     async def scenario():
         source = files("joi_observer.web").joinpath("static")
         original = {}
-        for name in ("index.html", "dashboard.css", "dashboard.js"):
+        for name in ("index.html", "dashboard.css", "dashboard.js", "logo.svg"):
             original[name] = source.joinpath(name).read_bytes()
             (tmp_path / name).write_bytes(original[name])
         port = Attempts()
@@ -231,7 +232,7 @@ def test_releases_do_not_mix_even_when_the_directory_changes_between_requests(tm
             async with lifespan(b):
                 second = await revision(b)
                 assert first != second and await revision(a) == first
-                for name in ("dashboard.js", "dashboard.css"):
+                for name in ("dashboard.js", "dashboard.css", "logo.svg"):
                     async with HttpRequest(a, f"/static/{first}/{name}") as old:
                         assert (await old.response())[0] == 200
                         assert await old.finish() == original[name]

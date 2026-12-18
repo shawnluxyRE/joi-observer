@@ -76,7 +76,7 @@ printf 'Web 候选发行目录：%s\n' "$release_dir"
 git -C "$release_repo" archive --format=tar "$release_commit" -- \
   README.md pyproject.toml uv.lock ':(glob)src/joi_observer/**/*.py' \
   src/joi_observer/examples/config.yaml \
-  src/joi_observer/web/static/{index.html,dashboard.css,dashboard.js} deploy/Dockerfile.web | \
+  src/joi_observer/web/static/{index.html,dashboard.css,dashboard.js,logo.svg} deploy/Dockerfile.web | \
   docker buildx build --load -f deploy/Dockerfile.web -t "$image_tag" -
 image_id="$(docker image inspect --format '{{.Id}}' "$image_tag")"
 if [[ ! "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then

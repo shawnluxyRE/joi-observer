@@ -34,6 +34,10 @@ def test_first_document_shows_loading_without_sample_data_or_preview_services():
         "window.openai", "Amber Relay", "Vector Matrix", "H3C R5300", "PAN HISTORY", "15:42:08 CST",
     ))
     resources = [attrs[key] for _, attrs in doc.elements for key in ("src", "href") if key in attrs]
-    assert sorted(resources) == ["/static/__JOI_RELEASE__/dashboard.css", "/static/__JOI_RELEASE__/dashboard.js"]
+    assert sorted(resources) == [
+        "/static/__JOI_RELEASE__/dashboard.css",
+        "/static/__JOI_RELEASE__/dashboard.js",
+        "/static/__JOI_RELEASE__/logo.svg",
+    ]
     for path in resources:
         assert assets.joinpath(path.rsplit("/", 1)[1]).is_file()

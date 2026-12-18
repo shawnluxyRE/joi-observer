@@ -153,7 +153,7 @@ def test_live_document(tmp_path, case, width, height):
     if case == "buffered-stream":
         settings.update(old=snapshot(count, sequence=2, now=1001),
                         fresh=snapshot(count, sequence=3, now=1009, cpu_percent=27.5))
-    if case == "hidden-fresh":
+    if case in ("bfcache", "hidden-fresh", "hidden-eof", "hidden-silent"):
         settings["fresh"] = snapshot(count, sequence=2, now=1015, cpu_percent=29.5)
     if case == "outage":
         settings["next"] = snapshot(count, sequence=2, now=1001)
@@ -368,12 +368,13 @@ def observe_document(tmp_path, settings, *, interact=None):
     # same-release file:// URLs and replace only the external data source.
     preload = """<script>
     window.requests = [];
+    window.failLive = location.search === '?unavailable';
     window.fetch = async function (url, options) {
       if (this !== window) throw new TypeError('Invalid receiver for Window.fetch');
       requests.push(String(url));
       window.liveSignal = options.signal;
       if (url !== '/api/live') throw Error('unexpected route');
-      if (location.search === '?unavailable') return new Response('Snapshot unavailable.', {status:503});
+      if (window.failLive) return new Response('Snapshot unavailable.', {status:503});
       const body = new ReadableStream({start(c) { window.connection = c; }});
       return new Response(body, {headers: RESPONSE_HEADERS});
     };
@@ -429,7 +430,7 @@ def observe_document(tmp_path, settings, *, interact=None):
     source = source.replace("__JOI_RELEASE__", revision).replace("<head>", "<head>" + preload)
     directory = tmp_path / "static" / revision
     directory.mkdir(parents=True)
-    for name in ("dashboard.css", "dashboard.js"):
+    for name in ("dashboard.css", "dashboard.js", "logo.svg"):
         source = source.replace(f'"/static/{revision}/{name}"', f'"static/{revision}/{name}"')
         (directory / name).write_bytes(assets.joinpath(name).read_bytes())
     (tmp_path / "page.html").write_text(source, encoding="utf-8")

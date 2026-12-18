@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 149 66" fill="none">
+  <defs>
+    <linearGradient id="wing-spectrum" x1="99" y1="64" x2="135" y2="5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#29a7fb"/>
+      <stop offset="16%" stop-color="#3ebcc6"/>
+      <stop offset="34%" stop-color="#7ec96e"/>
+      <stop offset="52%" stop-color="#c9c644"/>
+      <stop offset="68%" stop-color="#e5b042"/>
+      <stop offset="84%" stop-color="#df6d24"/>
+      <stop offset="100%" stop-color="#c60528"/>
+    </linearGradient>
+    <radialGradient id="wing-violet" cx="81" cy="39" r="29" fx="81" fy="39" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6c0067" stop-opacity="1"/>
+      <stop offset="34%" stop-color="#5d2590" stop-opacity="0.92"/>
+      <stop offset="64%" stop-color="#4755bd" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#2fa7fa" stop-opacity="0"/>
+    </radialGradient>
+    <path id="wing" d="M117.50,4.54 C112.44,14.06 110.53,25.60 102.90,33.75 C99.29,37.60 94.43,40.82 88.90,39.45 C86.56,38.87 84.57,37.70 82.50,36.51 C83.00,41.18 85.24,45.90 87.19,50.27 C90.40,57.40 95.80,65.20 102.60,65.20 C107.60,65.20 111.10,61.30 114.00,57.00 C120.20,47.80 124.20,37.80 128.57,28.12 C132.68,19.05 137.40,9.60 148.00,4.54 Z"/>
+  </defs>
+  <path fill="#ffffff" d="M36.50,40.75 L21.50,4.54 L0.50,4.54 L26.70,65.17 L45.50,65.17 L59.84,35.44 C61.86,31.28 64.25,25.89 68.80,24.00 C72.10,22.65 75.50,24.00 78.10,26.00 L73.18,12.05 C70.46,5.63 63.43,-2.50 55.91,2.54 C51.90,5.25 49.40,10.60 46.79,17.52 L36.50,40.75 Z"/>
+  <circle cx="70.95" cy="41.57" r="7.74" fill="#ffffff"/>
+  <use href="#wing" fill="url(#wing-spectrum)"/>
+  <use href="#wing" fill="url(#wing-violet)"/>
+</svg>

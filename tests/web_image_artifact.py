@@ -42,7 +42,7 @@ class AssetLinks(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        if tag == "script" and "src" in attrs:
+        if tag in ("script", "img") and "src" in attrs:
             self.urls.append(attrs["src"])
         if tag == "link" and attrs.get("rel") == "stylesheet":
             self.urls.append(attrs["href"])
@@ -95,17 +95,17 @@ async def exercise_application(app, asset_dir):
             document = await http_get(app, "/", state)
             links = AssetLinks()
             links.feed(document.decode("utf-8"))
-            assert len(links.urls) == 2
+            assert len(links.urls) == 3
             releases, names = set(), set()
             for url in links.urls:
-                match = re.fullmatch(r"/static/([^/?#]+)/(dashboard\.(?:js|css))", url)
+                match = re.fullmatch(r"/static/([^/?#]+)/(dashboard\.(?:js|css)|logo\.svg)", url)
                 assert match, "Unexpected dashboard asset URL"
                 release, name = match.groups()
                 releases.add(release)
                 names.add(name)
                 expected = asset_dir.joinpath(name).read_bytes()
                 assert expected and await http_get(app, url, state) == expected, f"Incorrect response: {name}"
-            assert len(releases) == 1 and names == {"dashboard.js", "dashboard.css"}
+            assert len(releases) == 1 and names == {"dashboard.js", "dashboard.css", "logo.svg"}
             assert asset_dir.joinpath("index.html").read_bytes().replace(
                 b"__JOI_RELEASE__", releases.pop().encode()) == document
             incoming.put_nowait({"type": "lifespan.shutdown"})

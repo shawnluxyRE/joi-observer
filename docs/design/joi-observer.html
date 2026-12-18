@@ -11,9 +11,9 @@
 <span class="secondary">              </span><span class="dim">    </span><span class="accent">                                         </span></pre>
               <span aria-hidden="true" class="compact-brand"><span class="secondary">Joi</span><span class="dim">::</span><span class="accent">Observer</span></span>
             </div>
-            <button type="button" class="theme-switch cursor-interaction" data-theme-toggle aria-label="Theme: Twilight. Switch to Hologram" aria-pressed="true">Theme: Twilight ↔</button>
+            <img class="neon-logo" src="../../src/joi_observer/web/static/logo.svg" alt="" aria-hidden="true">
           </header>
-          <div class="hostline"><span>H3C R5300 G6 <span class="dim">/ Ubuntu 24.04</span></span><span class="dim">15:42:08 CST</span></div>
+          <div class="hostline"><span>H3C R5300 G6 <span class="dim">/ Ubuntu 24.04</span></span><span class="hostline-meta"><button type="button" class="theme-switch cursor-interaction" data-theme-toggle aria-label="Theme: Twilight. Switch to Hologram" aria-pressed="true">Theme: Twilight ↔</button><span class="dim">15:42:08 CST</span></span></div>
           <div class="neon-top">
             <fieldset class="gpu-panel"><legend> GPU FABRIC <span class="dim">/ 5 DEVICES</span> </legend><div class="group-label"><span>GPU 0–3</span><span class="secondary">TP 4</span></div><div class="gpu-stack"></div><div class="group-label auxiliary"><span>GPU 4</span><span class="secondary">SHARED</span></div><div class="gpu-aux"></div></fieldset>
             <div class="host-stack">
@@ -67,8 +67,10 @@
 #joi-designs .terminal.neon[data-theme="nebula"] { --bg:#160218; --surface:#210829; --line:#5d3478; --ink:#f5f0f7; --dim:#9e87b2; --accent:#b884f0; --secondary:#f082b8; --selection:#341347; }
 #joi-designs .terminal.neon[data-theme="twilight"] { --bg:#15051f; --surface:#200c2e; --line:#58367a; --ink:#f3eef8; --dim:#9b89b5; --accent:#cb94f5; --secondary:#79b4ff; --selection:#311748; }
 #joi-designs .terminal.neon[data-theme="amethyst"] { --bg:#160218; --surface:#210829; --line:#5d3478; --ink:#f5f0f7; --dim:#9b85af; --accent:#c084fc; --secondary:#e2d4f0; --selection:#341347; }
-#joi-designs .neon .theme-switch { background:var(--surface); border:1px solid var(--line); padding:4px 9px; color:var(--accent); font-size:11px; white-space:nowrap; }
+#joi-designs .neon .theme-switch { background:var(--surface); border:1px solid var(--line); padding:2px 9px; color:var(--accent); font-size:11px; white-space:nowrap; }
 #joi-designs .neon .theme-switch:hover { border-color:var(--accent); }
+#joi-designs .neon .hostline { align-items:center; }
+#joi-designs .neon .hostline-meta { display:inline-flex; align-items:center; gap:10px; flex-wrap:wrap; }
 #joi-designs .neon .warn { color:var(--warning); }
 #joi-designs .terminal.amber { --bg:#12100f; --surface:#1b1713; --line:#483c2f; --ink:#eee2d1; --dim:#b0a18e; --accent:#ffc16c; --secondary:#9ad8d4; --warning:#ff8b72; --selection:#382a1a; }
 #joi-designs .terminal.matrix { --bg:#0b1110; --surface:#101a16; --line:#2d4437; --ink:#d5e1d7; --dim:#91a798; --accent:#b1f17a; --secondary:#e496dc; --warning:#ffd479; --selection:#243622; }
@@ -90,13 +92,18 @@
 #joi-designs .neon-upper { display:grid; grid-template-rows:auto auto minmax(0,1fr); min-height:0; padding-bottom:8px; }
 #joi-designs .neon-main { display:grid; grid-template-rows:minmax(0,1fr) auto auto; min-height:0; }
 #joi-designs .neon .mast { flex-wrap:nowrap; align-items:flex-start; }
+#joi-designs .neon-logo { display:block; flex:0 0 auto; height:clamp(30px,4.8cqi,48px); width:auto; aspect-ratio:149 / 66; }
 #joi-designs .neon-wordmark pre { margin:0; font:inherit; font-size:clamp(10px,1.7cqi,16px); line-height:1; letter-spacing:0; white-space:pre; font-variant-ligatures:none; }
 #joi-designs .neon-wordmark .compact-brand { display:none; font-size:clamp(14px,4.6cqi,1.6em); line-height:1; }
 @container neon (max-width:520px) {
+  #joi-designs .neon .mast { align-items:center; }
+  #joi-designs .neon-logo { height:clamp(16px,4.8cqi,24px); }
   #joi-designs .neon-wordmark pre { display:none; }
   #joi-designs .neon-wordmark .compact-brand { display:block; }
 }
 @media (max-height:700px) {
+  #joi-designs .neon .mast { align-items:center; }
+  #joi-designs .neon-logo { height:clamp(16px,4.8cqi,24px); }
   #joi-designs .neon-wordmark pre { display:none; }
   #joi-designs .neon-wordmark .compact-brand { display:block; }
 }
