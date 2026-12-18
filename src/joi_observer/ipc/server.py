@@ -58,6 +58,28 @@ class ListenerPort(Protocol):
         ...
 
 
+def _close_socket(connection: socket.socket) -> None:
+    """Unregister loop callbacks before closing the OS file descriptor.
+
+    Closing an fd while both reader and writer callbacks remain in the
+    selector causes cancelled socket futures to invoke selector.modify() on a
+    closed fd (EBADF) and risks unregistering a later reused descriptor.
+    """
+    fileno = getattr(connection, "fileno", None)
+    fd = -1
+    if callable(fileno):
+        with suppress(OSError, ValueError):
+            fd = fileno()
+    if isinstance(fd, int) and not isinstance(fd, bool) and fd >= 0:
+        with suppress(RuntimeError):
+            loop = asyncio.get_running_loop()
+            with suppress(OSError, ValueError):
+                loop.remove_reader(fd)
+            with suppress(OSError, ValueError):
+                loop.remove_writer(fd)
+    connection.close()
+
+
 class UnixListener:
     """AF_UNIX/SOCK_STREAM 适配器；仅在获得实例锁后 start。
 
@@ -140,8 +162,8 @@ class UnixListener:
         """仅 unlink 本实例创建且 inode 未被替换的 socket；不删除锁文件。"""
         self._closed = True
         if self._socket is not None:
-            self._socket.close()
-            self._socket = None
+            connection, self._socket = self._socket, None
+            _close_socket(connection)
         if self._identity is not None:
             try:
                 current = self.endpoint.lstat()
@@ -172,7 +194,7 @@ class _UnixPeer:
         return await asyncio.get_running_loop().sock_recv(self._socket, max_bytes)
 
     async def close(self) -> None:
-        self._socket.close()
+        _close_socket(self._socket)
 
 
 @dataclass(frozen=True)

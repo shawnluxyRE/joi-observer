@@ -16,6 +16,7 @@ StateDirectoryMode=0750
 UMask=0077
 Restart=on-failure
 RestartSec=2
+SuccessExitStatus=143
 TimeoutStopSec=3
 StandardInput=null
 StandardOutput=journal
