@@ -145,7 +145,7 @@ unit 使用 `RuntimeDirectoryMode=0750`、`UMask=0077`，服务绑定后再将 s
 
 实现完成后，将 unit 放到 `/etc/systemd/system/joi-observer.service`，执行 `systemctl daemon-reload` 和 `systemctl enable --now joi-observer` 实现开机自启；使用 `systemctl stop/restart/status joi-observer` 和 `journalctl -u joi-observer` 管理和检查。更改监控配置后需 `restart`；升级代码前停止服务，更新环境后再启动，正常监控历史不保留。部署命令只作为说明，不在设计阶段执行。
 
-`Restart=on-failure` 仅允许 systemd 恢复采集服务；客户端已判失败仍保持终止状态，不因服务重启自动恢复。`TimeoutStopSec=3` 给一秒应用清理预算及进程退出留余量。不要同时手动运行另一个服务；锁冲突明确失败。服务不管理网络策略，Unix IPC 不监听 TCP。
+`Restart=on-failure` 仅允许 systemd 恢复采集服务；客户端已判失败仍保持终止状态，不因服务重启自动恢复。`SuccessExitStatus=143` 将捕获 `SIGTERM` 后正常清理退出的 143 视为成功停止，避免 `systemctl stop/restart` 标记失败。`TimeoutStopSec=3` 给一秒应用清理预算及进程退出留余量。不要同时手动运行另一个服务；锁冲突明确失败。服务不管理网络策略，Unix IPC 不监听 TCP。
 
 ## 接口与验证依据
 

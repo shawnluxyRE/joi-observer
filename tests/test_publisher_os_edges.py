@@ -821,3 +821,84 @@ def test_publisher_cleanup_task_allocation_failure_still_releases_listener_and_r
             await publisher.close()
             await asyncio.gather(running, return_exceptions=True)
     asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="AF_UNIX required")
+def test_unix_peer_and_publisher_close_with_active_read_write_emit_no_ebadf():
+    def saturated_pair():
+        left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        for sock in (left, right):
+            sock.setblocking(False)
+            for option in (socket.SO_SNDBUF, socket.SO_RCVBUF):
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, option, 4096)
+                except OSError:
+                    pass
+        chunk = b"x" * 4096
+        while True:
+            try:
+                left.send(chunk)
+            except BlockingIOError:
+                break
+        return left, right
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        errors = []
+        previous = loop.get_exception_handler()
+        loop.set_exception_handler(lambda _loop, context: errors.append(context))
+        sockets = []
+        try:
+            # Direct peer close while both sock_recv and sock_sendall are pending.
+            srv1, cli1 = saturated_pair()
+            sockets.extend((srv1, cli1))
+            peer1 = server._UnixPeer(srv1)
+            t_recv = asyncio.create_task(peer1.receive(1))
+            t_send = asyncio.create_task(peer1.send(b"y" * IO_CHUNK_BYTES))
+            await asyncio.sleep(0.01)
+            t_recv.cancel()
+            t_send.cancel()
+            await peer1.close()
+            await asyncio.gather(t_recv, t_send, return_exceptions=True)
+            await asyncio.sleep(0.01)
+            assert srv1.fileno() == -1
+
+            # Full SnapshotPublisher shutdown with a backpressured real Unix peer.
+            srv2, cli2 = saturated_pair()
+            sockets.extend((srv2, cli2))
+            source, _ = envelope_source()
+            listener = MemoryListener()
+            listener.peers.put_nowait(server._UnixPeer(srv2))
+            publisher = server.SnapshotPublisher(source, listener, wait_updated=no_updates,
+                                                 write_timeout=5.0)
+            stop = asyncio.Event()
+            running = asyncio.create_task(publisher.run(stop))
+            try:
+                await until(lambda: listener.accept_calls >= 1, running)
+                await asyncio.sleep(0.02)
+                stop.set()
+                await asyncio.wait_for(running, 1.0)
+            finally:
+                stop.set()
+                await publisher.close()
+                await asyncio.gather(running, return_exceptions=True)
+            await asyncio.sleep(0.01)
+            assert srv2.fileno() == -1
+            assert errors == [], f"Unexpected event-loop callback errors: {errors}"
+        finally:
+            loop.set_exception_handler(previous)
+            for sock in sockets:
+                sock.close()
+
+    asyncio.run(scenario())
+
+
+def test_systemd_unit_accepts_graceful_sigterm_exit_status():
+    from configparser import ConfigParser
+
+    unit_path = Path(__file__).resolve().parents[1] / "deploy" / "systemd" / "joi-observer.service"
+    unit = ConfigParser(interpolation=None)
+    unit.read_string(unit_path.read_text(encoding="utf-8"))
+    service = unit["Service"]
+    assert service["Restart"] == "on-failure"
+    assert "143" in service["SuccessExitStatus"].split()
