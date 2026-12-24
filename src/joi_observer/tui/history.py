@@ -57,6 +57,51 @@ def bucket_history(
     return tuple(buckets)
 
 
+@dataclass(frozen=True)
+class _ScanSlot:
+    """Internal 1-second scan slot with valid-sample timestamp bounds and gap flag."""
+
+    value: float | int | None = None
+    first_at: float | int | None = None
+    last_at: float | int | None = None
+    has_gap: bool = False
+
+
+def _scan_slots(
+    history: tuple[HistoryPoint, ...],
+    field: str,
+    *,
+    now: float,
+) -> tuple[_ScanSlot, ...]:
+    _validate_clock_width(now, 60)
+    earliest = math.floor(now) - 59
+    values: list[float | int | None] = [None] * 60
+    first_at: list[float | int | None] = [None] * 60
+    last_at: list[float | int | None] = [None] * 60
+    gaps: set[int] = set()
+    for point in history:
+        if not earliest <= point.sampled_at <= now:
+            continue
+        index = math.floor(point.sampled_at) % 60
+        metric = next((metric for metric in point.metrics or () if metric.name == field), None)
+        if metric is None or metric.value is None or not metric.applicable:
+            gaps.add(index)
+            values[index] = None
+            first_at[index] = None
+            last_at[index] = None
+        elif index not in gaps:
+            current = values[index]
+            values[index] = metric.value if current is None else max(current, metric.value)
+            earliest_at = first_at[index]
+            latest_at = last_at[index]
+            first_at[index] = point.sampled_at if earliest_at is None else min(earliest_at, point.sampled_at)
+            last_at[index] = point.sampled_at if latest_at is None else max(latest_at, point.sampled_at)
+    return tuple(
+        _ScanSlot(values[index], first_at[index], last_at[index], index in gaps)
+        for index in range(60)
+    )
+
+
 def scan_history(
     history: tuple[HistoryPoint, ...],
     field: str,
@@ -75,22 +120,7 @@ def scan_history(
     value. All calculations use the input monotonic timestamps, with no I/O
     or mutation and no dependence on the terminal's width.
     """
-    _validate_clock_width(now, 60)
-    earliest = math.floor(now) - 59
-    buckets: list[float | int | None] = [None] * 60
-    gaps: set[int] = set()
-    for point in history:
-        if not earliest <= point.sampled_at <= now:
-            continue
-        index = math.floor(point.sampled_at) % 60
-        metric = next((metric for metric in point.metrics or () if metric.name == field), None)
-        if metric is None or metric.value is None or not metric.applicable:
-            gaps.add(index)
-            buckets[index] = None
-        elif index not in gaps:
-            current = buckets[index]
-            buckets[index] = metric.value if current is None else max(current, metric.value)
-    return tuple(buckets)
+    return tuple(slot.value for slot in _scan_slots(history, field, now=now))
 
 
 def _validate_clock_width(now: float, columns: int) -> None:
