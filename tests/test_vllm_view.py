@@ -331,11 +331,11 @@ def test_empty_configuration_has_one_compact_empty_message():
 
 @pytest.mark.parametrize("kind", list(ModelType))
 def test_history_uses_selected_primary_metric_on_fixed_sixty_second_axis(kind):
-    history = (point(98, 1, kind), point(100, 3, kind))
+    history = (point(97, 1, kind), point(100, 3, kind))
     region = replace(REGION, height=20)
     cells = cells_for(object_snapshot(kind=kind, history=history), kind=kind, region=region)
     points = braille_points(cells, region)
-    assert {x for x, _ in points} == {scan_x(98, region), scan_x(100, region)}
+    assert {x for x, _ in points} == {scan_x(97, region), scan_x(100, region)}
     assert len(points) == 2
     assert row(cells, region.height - 2, region).split() == ["0s", "15s", "30s", "45s", "59s"]
     assert marker(cells).column == region.column + 36 + scan_x(100, region) // 2
@@ -383,7 +383,7 @@ def test_empty_history_is_unavailable_without_a_fabricated_zero_line():
 
 def test_switching_models_reuses_their_retained_history_without_mutating_snapshot():
     models = (model("a"), model("b", ModelType.EMBEDDING))
-    sample = StateSnapshot((object_snapshot("a", history=(point(98, 2), point(100, 4))),
+    sample = StateSnapshot((object_snapshot("a", history=(point(97, 2), point(100, 4))),
                             object_snapshot("b", ModelType.EMBEDDING,
                                             history=(point(96, 3, ModelType.EMBEDDING),
                                                      point(100, 5, ModelType.EMBEDDING)))), 123)
@@ -392,7 +392,7 @@ def test_switching_models_reuses_their_retained_history_without_mutating_snapsho
     b = vllm_cells(sample, config(*models), REGION, ViewSelection("b"), now=NOW)
     again = vllm_cells(sample, config(*models), REGION, ViewSelection("a"), now=NOW)
     assert row(a, 14).split() == row(b, 14).split() == ["0s", "15s", "30s", "45s", "59s"]
-    assert {x for x, _ in braille_points(a)} == {scan_x(98)}
+    assert {x for x, _ in braille_points(a)} == {scan_x(97)}
     assert {x for x, _ in braille_points(b)} == {scan_x(96)}
     assert a == again and sample == before
 
@@ -766,7 +766,7 @@ def test_smallest_positive_float_stays_visible_when_ratio_underflows(mode):
     from joi_observer.tui.history import HistoryScale
 
     tiny = math.nextafter(0.0, 1.0)
-    history = ((point(98, sys.float_info.max),) if mode == "automatic-large" else ()) + (point(100, tiny),)
+    history = ((point(97, sys.float_info.max),) if mode == "automatic-large" else ()) + (point(100, tiny),)
     scales = (HistoryScale("chat", "decode_rate", 2 * 10**308),) if mode == "explicit-large" else None
     item = object_snapshot(history=history)
     before = deepcopy((item, scales))
@@ -1035,3 +1035,99 @@ def test_vllm_decimals_round_half_up_to_at_most_three_places():
     assert row(pooling_cells, 10).split() == ["3.142", "0", "0.001", "N/A"]
     assert_contained(chat_cells)
     assert_contained(pooling_cells)
+
+
+def test_scan_bridges_jitter_across_second_boundary_without_truncation():
+    region = replace(REGION, height=20)
+    jittered_zero = (
+        point(100.99, 0), point(102.01, 0), point(102.99, 0),
+        point(104.01, 0), point(105.01, 0),
+    )
+    cells = cells_for(object_snapshot(history=jittered_zero), region=region, now=105.5)
+    reversed_cells = cells_for(object_snapshot(history=tuple(reversed(jittered_zero))),
+                               region=region, now=105.5)
+    assert pixels(plot(cells, region)) == pixels(plot(reversed_cells, region))
+    xs = {x for x, _ in braille_points(cells, region)}
+    assert xs == set(range(scan_x(100, region), scan_x(105, region) + 1))
+
+    jittered_curve = (
+        point(100.99, 2), point(102.01, 4), point(102.99, 8), point(104.01, 5),
+    )
+    curve_cells = cells_for(object_snapshot(history=jittered_curve), region=region, now=104.5)
+    curve_xs = {x for x, _ in braille_points(curve_cells, region)}
+    assert curve_xs == set(range(scan_x(100, region), scan_x(104, region) + 1))
+
+
+def test_scan_gap_threshold_connects_at_two_seconds_and_breaks_above_two_seconds():
+    region = replace(REGION, height=22)
+    at_limit = cells_for(object_snapshot(history=(point(97.0, 1), point(99.0, 5))),
+                         region=region, now=100)
+    assert {x for x, _ in braille_points(at_limit, region)} == set(
+        range(scan_x(97, region), scan_x(99, region) + 1)
+    )
+
+    over_limit = cells_for(object_snapshot(history=(point(97.0, 1), point(99.01, 5))),
+                           region=region, now=100)
+    assert len(braille_points(over_limit, region)) == 2
+    assert {x for x, _ in braille_points(over_limit, region)} == {
+        scan_x(97, region), scan_x(99, region),
+    }
+
+    real_gap = cells_for(
+        object_snapshot(history=(point(97.9, 1), HistoryPoint(98.5, None), point(99.1, 5))),
+        region=region, now=100,
+    )
+    assert len(braille_points(real_gap, region)) == 2
+
+    mixed_gap = cells_for(
+        object_snapshot(history=(point(97.9, 1), point(98.2, 4),
+                                 HistoryPoint(98.5, None), point(99.1, 5))),
+        region=region, now=100,
+    )
+    assert pixels(plot(mixed_gap, region)) == pixels(plot(real_gap, region))
+
+
+def test_scan_never_bridges_cursor_seam_and_next_lap_overwrites_real_gap():
+    region = replace(REGION, height=22)
+    empty_current = cells_for(
+        object_snapshot(history=(point(41.5, 5), point(99.5, 1))),
+        region=region, now=100.5,
+    )
+    assert len(braille_points(empty_current, region)) == 2
+    assert {x for x, _ in braille_points(empty_current, region)} == {
+        scan_x(41, region), scan_x(99, region),
+    }
+
+    first_lap = cells_for(
+        object_snapshot(history=(point(97.0, 1), point(99.5, 5))),
+        region=region, now=100,
+    )
+    assert len(braille_points(first_lap, region)) == 2
+
+    next_lap = cells_for(
+        object_snapshot(history=(point(97.0, 1), point(99.5, 5),
+                                 point(157.0, 1), point(158.0, 3), point(159.0, 5))),
+        region=region, now=160,
+    )
+    assert {x for x, _ in braille_points(next_lap, region)} == set(
+        range(scan_x(157, region), scan_x(159, region) + 1)
+    )
+
+
+def test_expired_real_gap_does_not_block_next_lap_jitter_bridge():
+    region = replace(REGION, height=22)
+    lap1_history = (point(97.5, 1), HistoryPoint(98, None), point(99.0, 5))
+    lap1 = cells_for(object_snapshot(history=lap1_history), region=region, now=100)
+    assert len(braille_points(lap1, region)) == 2
+    assert {x for x, _ in braille_points(lap1, region)} == {
+        scan_x(97, region), scan_x(99, region),
+    }
+
+    lap2_history = (*lap1_history, point(157.99, 1), point(159.01, 5))
+    lap2 = cells_for(object_snapshot(history=lap2_history), region=region, now=160)
+    lap2_reversed = cells_for(object_snapshot(history=tuple(reversed(lap2_history))),
+                              region=region, now=160)
+    assert pixels(plot(lap2, region)) == pixels(plot(lap2_reversed, region))
+    assert {x for x, _ in braille_points(lap2, region)} == set(
+        range(scan_x(157, region), scan_x(159, region) + 1)
+    )

@@ -57,13 +57,13 @@
 
 # Info For Skills
 
-- project_root：D:\Documents\joi-observer
-- work_id：dev-1
-- work_dir：D:\Documents\joi-observer\docs\dev-workflow\dev-1
-- req_id：REQ-002
-- req_dir：D:\Documents\joi-observer\docs\dev-workflow\dev-1\REQ-002
-- design_dir：D:\Documents\joi-observer\docs\design
-- requirements_path：D:\Documents\joi-observer\docs\dev-workflow\dev-1\requirements.md
+- project_root：`.`
+- work_id：`dev1-fix`
+- work_dir：`docs/dev-workflow/dev1-fix`
+- req_id：`REQ-001`
+- req_dir：`docs/dev-workflow/dev1-fix/REQ-001`
+- design_dir：`docs/design`
+- requirements_path：`docs/dev-workflow/dev1-fix/concepts_brief.md`
 
 # Design
 

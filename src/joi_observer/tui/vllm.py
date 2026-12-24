@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from joi_observer.config import AppConfig, ModelType
 from joi_observer.ipc.protocol import DisplayMetadata, ModelDisplay
 from joi_observer.data.models import Metric, ObjectSnapshot, StateSnapshot
-from joi_observer.tui.history import HistoryScale, _scale_upper, scan_history
+from joi_observer.tui.history import HistoryScale, _ScanSlot, _scale_upper, _scan_slots
 from joi_observer.tui.layout import Region, TextCell, ViewSelection, _clip, format_metric
 from joi_observer.tui.text import display_width
 
@@ -93,8 +93,9 @@ def vllm_cells(
     历史取选中模型的主吞吐字段，now与sampled_at同域。60个固定槽对应
     单调整秒模60，范围为[floor(now)-59,now]。每秒推进▼，回绕覆盖旧槽，
     已有槽位的横坐标固定。同秒max、缺口优先规则由scan_history统一处理。
-    折线使用每字符2×4的Braille点阵；有效0画基线点。连续有效秒之间连线，
-    空秒和缺样处断开，当前秒与其右侧上一圈旧数据之间断开。无有效样本显示—。
+    折线使用每字符2×4的Braille点阵；有效0画基线点。相邻有效点之间若无真实缺口、
+    未跨游标新旧圈交界且真实采样间隔不超过2秒则连线（消除采集抖动跨整秒边界造成的
+    假断口），真实缺样处、间隔超过2秒处及游标右侧上一圈旧数据之间断开。无有效样本显示—。
 
     history_scales是冻结HistoryScale元组，按model_id+field精确匹配主指标。
     None/空/无匹配项时按本帧有效桶峰值选一次性不小于它的1/2/5×10^n上限，
@@ -306,13 +307,16 @@ def _validated_scales(scales: tuple[HistoryScale, ...] | None) -> dict[tuple[str
     return result
 
 
+_MAX_SCAN_GAP_SECONDS = 2
+
+
 def _history_cells(obj: ObjectSnapshot | None, model_id: str, field: str, unit: str,
                    region: Region, start: int, end: int, now: float,
                    scales: dict[tuple[str, str], int]) -> tuple[TextCell, ...]:
     """Render a stationary 60-second sweep with a one-second cursor."""
     history = obj.history if obj else ()
-    bins = scan_history(history, field, now=now)
-    maximum = max((value for value in bins if value is not None), default=0)
+    slots = _scan_slots(history, field, now=now)
+    maximum = max((slot.value for slot in slots if slot.value is not None), default=0)
     upper = scales.get((model_id, field))
     if upper is None:
         upper = _scale_upper(maximum)
@@ -330,12 +334,12 @@ def _history_cells(obj: ObjectSnapshot | None, model_id: str, field: str, unit: 
     columns, rows = end - graph_start, bottom - top + 1
     current_slot = math.floor(now) % 60
     cursor_column = graph_start + ((current_slot * (columns * 2 - 1) + 29) // 59) // 2
-    raster = _sweep_raster(bins, current_slot, columns, rows, upper)
+    raster = _sweep_raster(slots, current_slot, columns, rows, upper)
     for (row, column), bits in sorted(raster.items()):
         row, column = top + row, graph_start + column
         if (row, column) != (cursor_row, cursor_column):
             cells.append(TextCell(row, column, chr(0x2800 + bits), "primary"))
-    if not any(value is not None for value in bins):
+    if not any(slot.value is not None for slot in slots):
         column = graph_start + int(top == cursor_row and cursor_column == graph_start)
         cells.append(TextCell(bottom, column, "—", "muted"))
 
@@ -359,7 +363,7 @@ def _history_cells(obj: ObjectSnapshot | None, model_id: str, field: str, unit: 
     return tuple(cells)
 
 
-def _sweep_raster(bins: tuple[float | int | None, ...], current_slot: int,
+def _sweep_raster(slots: tuple[_ScanSlot, ...], current_slot: int,
                   columns: int, rows: int, upper: int) -> dict[tuple[int, int], int]:
     """Draw connected observations on a 2×4-dot character grid, stopping at gaps."""
     raster: dict[tuple[int, int], int] = {}
@@ -370,20 +374,28 @@ def _sweep_raster(bins: tuple[float | int | None, ...], current_slot: int,
         key = (y // 4, x // 2)
         raster[key] = raster.get(key, 0) | (1 << bits[x % 2][y % 4])
 
-    previous: tuple[int, int] | None = None
-    for slot, value in enumerate(bins):
-        if value is None:
-            previous = None
+    previous: tuple[int, int, int, float | int] | None = None
+    for slot_index, slot in enumerate(slots):
+        if slot.value is None:
+            if slot.has_gap:
+                previous = None
             continue
-        x = (slot * max_x + 29) // 59
+        x = (slot_index * max_x + 29) // 59
+        value = slot.value
         numerator, denominator = value.as_integer_ratio() if type(value) is float else (value, 1)
         denominator *= upper
         elevation = (2 * numerator * max_y + denominator) // (2 * denominator)
         y = max_y - max(int(value > 0), elevation)
-        if previous is None or slot == current_slot + 1:
+        assert slot.first_at is not None and slot.last_at is not None
+        connected = (
+            previous is not None
+            and not (previous[0] <= current_slot < slot_index)
+            and 0 <= slot.first_at - previous[3] <= _MAX_SCAN_GAP_SECONDS
+        )
+        if not connected:
             dot(x, y)
         else:
-            x0, y0 = previous
+            _, x0, y0, _ = previous
             dx, dy = abs(x - x0), -abs(y - y0)
             sx, sy = (1 if x0 < x else -1), (1 if y0 < y else -1)
             error = dx + dy
@@ -398,5 +410,5 @@ def _sweep_raster(bins: tuple[float | int | None, ...], current_slot: int,
                 if doubled <= dx:
                     error += dx
                     y0 += sy
-        previous = (x, y)
+        previous = (slot_index, x, y, slot.last_at)
     return raster
