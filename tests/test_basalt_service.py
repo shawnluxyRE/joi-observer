@@ -34,6 +34,8 @@ def test_readme_and_package_document_the_same_model_configuration():
                          if line.lstrip().startswith("#"))
     for word in ("engine", "vllm", "basalt", "chat", "api_key", "api_key_file"):
         assert word in readme and word in comments
+    for word in ("4096", "8192", "owner", "permission"):
+        assert word in comments
     for word in ("绝对路径", "读取", "joi-observer", "重启", "MODELS"):
         assert word in readme
     navigation = readme.split("## 模型导航与键位")[1]
