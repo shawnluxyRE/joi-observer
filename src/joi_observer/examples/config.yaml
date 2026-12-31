@@ -18,17 +18,7 @@ containers:
 models:
   # name is the display label in the model list.
   # The detail heading uses served_model_name, or name when it is omitted.
-  # served_model_name must exactly match the model identity on the service.
-  # engine defaults to vllm (0.31.0). Only chat also supports engine: basalt.
-  # On either engine, set at most one credential per model, or omit both:
-  # api_key: "replace-with-your-key"  # Keep the config private (0600).
-  # api_key_file: /etc/joi-observer/keys/chat.key
-  # Use an absolute path without '..' segments or surrounding whitespace.
-  # A regular file or symlink to one is OK. The service account needs read
-  # access. No particular file owner or permission bits are required.
-  # Files may contain up to 8192 bytes. Only trailing CR/LF are stripped.
-  # Either key must have 1..4096 visible ASCII characters without spaces.
-  # Restart the collector service after changing the config or rotating a key.
+  # served_model_name must exactly match the vLLM service identity.
   - id: chat
     type: chat
     name: Flash-Next

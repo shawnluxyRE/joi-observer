@@ -1,112 +1,37 @@
-# Neon Grid 浏览器看板设计
+# Neon Grid 浏览器看板
 
-*   **Author:** shawnluxyRE
-*   **Status:** Draft
-*   **Date:** 2026-12-30
+dev-1 / REQ-002，v1.6，2026-11-19。Web 只有一个正式页面，同一地址在两个标签页打开会产生两个独立文档。视觉依据为 [Neon Grid 原稿](joi-observer.html)的第一屏。真实数据、60 秒实时窗口、超量隐藏、模型名称和故障恢复以 [AC-201～215](../dev-workflow/dev-1/requirements.md#req-002-neon-grid-只读-web-看板与同机容器部署) 为准。页面的上下游见[整体架构](architecture.md)、[Web 数据通道](web.md)和 [IPC 白名单](ipc.md)。
 
---------------------------------------------------------------------------------
+## 对象与时序
 
-## Overview
-
-本模块（`src/joi_observer/web/static/index.html`、`src/joi_observer/web/static/dashboard.css`、`src/joi_observer/web/static/dashboard.js` 与 `src/joi_observer/web/static/logo.svg`）实现运行在用户浏览器中的单页只读 Neon Grid 监控看板。每个浏览器标签页拥有独立的 DOM 文档、流式 `/api/live` NDJSON 读取器、主题偏好、可见模型选择及 60 秒步进曲线时钟，仅消费宿主机采集服务经[本机快照协议](./ipc.md)与 [Web 数据通道](./web.md)转发的白名单脱敏快照，不接触任何采集配置、密钥、Docker socket 或 GPU 设备（参看[整体设计](./architecture.md)）。
-
-- **现状基线（保留有效契约）**：已实现 `DashboardBoot` 同版资源 8 秒启动守护与退避刷新、`LiveFeed` 单次同源流读取与 `X-Joi-Sent-At` 5 秒新鲜度判定、断连保留末帧并叠加顶部重连状态条与指数退避重连（`instance_id` 变更自动清空旧历史）、桌面（`1280×900`）/中屏（`<= 850px`）/窄屏（`<= 600px`，如 `390×844`）响应式半屏栅格、四套主题切换、像素实测完整前缀裁剪（`fitRows`/`trimRows`）、精确 `BigInt` 整数与三位小数指标渲染、配置驱动 GPU 分组关联（`data-linked`），以及 `HistoryWindowClock` 单调步进的近 60 秒平滑 SVG 曲线与断口渲染。
-- **拟议变更（`dev1-basalt / REQ-001`）**：
-  1. **模型面板与底部服务入口通用命名**：下半屏模型面板 `<legend>` 由 `vLLM` 改为 `MODELS`；底部服务导航当前激活按钮（`aria-current="page"`）文本由 `vLLM` 改为 `Models`；模型选择侧栏容器 `<aside id="models">` 的 `aria-label` 由 `"Choose a vLLM model"` 改为 `"Choose a model"` 并设置 `tabindex="-1"`；左上角 `GPU FABRIC / <数量> DEVICES` 保持不变，模型卡片与详情不展示任何底层引擎标识。
-  2. **移除模型左栏标题行与零可见容量无障碍焦点回退**：删除 `<aside id="models">` 内部的 `<h2 tabindex="-1">Models</h2>`（原渲染 `MODELS / <数量>`），将 `#models` 桌面栅格改为单行 `grid-template-rows: minmax(0, 1fr)` 让 `[data-list-body="model"]` 占满容器高度；当可见模型容量缩至 `0` 时，列表区留白（不误显 `No models configured`）、清空右侧 `#detail` 与全部 GPU `data-linked` 高亮，且**仅当原键盘焦点位于被隐藏的模型按钮上时**将焦点编程回退至 `#models` 侧栏容器（`#models` 不进入常规 `Tab` 键焦点序列，原焦点在面板外控件时不抢夺焦点）。
-  3. **移除 `DOCKER` 面板数量后缀**：`renderDocker` 在常规、超量截断、零可见容量及空配置下均固定将 `<legend>` 设为 `DOCKER`（不再拼接 `/ <数量>` 后缀），且已配置容器但可见行数为 `0` 时内容区保持留白、不误显 `No containers configured`。
-  4. **Basalt 对话模型展示兼容**：直接消费 `vllm/<id>` 快照中的 Basalt `chat` 数据，包括就绪态无正容量 `kv_cache_percent = null` 刷新显示普通字重 `—`（非 `N/A`）且 SVG 曲线连续不断开，以及未就绪/故障 `stale = true` 时冻结旧值、`TTFT`/`Avg queue` 60 秒自然过期为 `—` 与 SVG 曲线分段留缺口。
-
-## The Problem
-
-接入 Basalt 对话模型并统一清理面板计数文案后，现有 Web 静态前端存在三处名实不符与布局/焦点耦合问题：
-
-1. `index.html` 将下半屏 `<legend>` 与底部当前服务按钮写为 `vLLM`、将 `#models` 的 `aria-label` 写为 `"Choose a vLLM model"`，在展示 Basalt 对话模型时界面命名与实际引擎不符。
-2. `index.html` 与 `dashboard.js` 在 `#models` 内通过 `<h2 tabindex="-1">` 渲染 `MODELS / <数量>`，且 `dashboard.css` 为 `#models` 声明了双行栅格 `grid-template-rows: auto minmax(0, 1fr)`，`renderModels` 在零可见容量时将焦点回退至该 `<h2>`。若仅删除 `<h2>` 而不把 `#models` 改为单行 `minmax(0, 1fr)` 并将可编程聚焦目标迁移到 `#models` 容器自身，则桌面端 `[data-list-body="model"]` 会落入 `auto` 行导致列表高度塌缩或溢出裁剪失效，且零容量时 `heading.focus()` 会抛出空引用异常或丢失无障碍焦点落点。
-3. `dashboard.js` 的 `renderDocker` 在 `visible !== entries.length`（超量截断或零可见容量）时将标题改写为 `"DOCKER / " + entries.length`，与本次统一移除 `DOCKER / <数量>` 后缀的目标冲突。
-
-## Goals
-
-*   **通用命名与无障碍属性准确（`AC-006`）**：桌面与窄屏视口下，下半屏面板 `<legend>` 显示 `MODELS`、底部激活服务按钮显示 `Models`（`WebUI` 仍禁用）、`#models` 侧栏具备 `aria-label="Choose a model"` 与 `tabindex="-1"`，页面不出现 `vLLM` 字样或引擎类型标识，左上角 `GPU FABRIC / <数量> DEVICES` 保持不变。
-*   **模型列表满高布局、超量裁剪与精确焦点回退（`AC-006`）**：移除 `#models h2` 后，桌面左栏与窄屏（`<= 600px`）顶栏模型按钮正常排布与超量裁剪；真实空配置（`models: []`）显示一次 `No models configured`；已配置模型但可见容量缩至 `0` 时列表留白、清空 `#detail` 与全部 GPU `data-linked="true"` 高亮，`#models` 不进入常规 `Tab` 键循环，原焦点在被隐藏模型按钮上时编程回退至 `#models`、原焦点在面板外控件时保持原焦点不变，高度恢复后自动恢复首项选中、详情与 GPU 高亮。
-*   **`DOCKER` 固定无后缀标题与零容量留白（`AC-006`）**：桌面与窄屏视口下，`DOCKER` 面板在全部可见、超量截断、零可见容量及空配置 4 种状态下 `<legend>` 恒为 `DOCKER`；已配置容器但零可见容量时内容区留白，仅真实 `containers: []` 显示一次 `No containers configured`。
-*   **Basalt 与 vLLM 指标、KV 刷新、`STALE` 与 60 秒曲线一致呈现（`AC-002`～`AC-005`）**：`/api/live` 与整页 DOM 零凭据/路径/引擎字段；Basalt 名称映射、差分吞吐、加权延迟、无正容量 `kv_cache_percent` 刷新 `—`、正容量百分比换算（最多 3 位小数、`title` 保留精确值）、`STALE` 冻结与曲线断口/恢复新段均与 TUI 口径完全一致。
-
-## Non-Goals
-
-*   不改变左上角 `GPU FABRIC / <数量> DEVICES` 标题格式。
-*   不在模型卡片、详情区或 DOM `data-*` 属性中增加 `engine` 字段或引擎徽标。
-*   不启用底部 `WebUI` 按钮，不增加历史回看、平移缩放或写操作接口。
-*   不改动 `DashboardBoot`、`LiveFeed`、`HistoryWindowClock` 及 Web 后端 `/api/live` 的传输与重连协议（见 [Web 数据通道设计](./web.md)）。
-
-## Open Questions
-
-*   无未决问题（Web 标题、侧栏 `aria-label`、`tabindex="-1"` 焦点回退规则及 `DOCKER` 零容量留白边界均已在[需求说明](../dev-workflow/dev1-basalt/concepts_brief.md)与[验证路径](../dev-workflow/dev1-basalt/REQ-001/feature-map/dashboard-naming-and-docs.md)中确认）。
-
-## Critical User Journeys (CUJs)
-
-### CUJ 1: 桌面与窄屏视口查看混合引擎模型与超量裁剪
-
-*   **Given**: 采集服务发布包含混合 Basalt `chat` 与 vLLM 模型的 IPC v1 快照（含 3 条常规样本，以及按视口可用容量刚好 `+1` 的越界样本：窄屏 3 列顶栏为 4 条，桌面左栏按移除 `h2` 铺满后的实测自然容量 `+1` 或受控前缀高度 `+1`），内网浏览器分别以桌面 `1280×900` 与窄屏 `390×844`（100% 缩放）打开看板。
-*   **When**: 页面完成加载并接收实时快照，用户点击模型卡片或按 `↑`/`↓` 切换模型、按 `t` 切换主题。
-*   **Then**: 下半屏标题显示 `MODELS`，底部当前服务按钮显示 `Models`，`#models` 无 `MODELS / <数量>` 行且 `aria-label="Choose a model"`；桌面左栏模型按钮从顶部铺满可用空间并裁除不完整尾项，窄屏顶栏单行最多显示 3 列按钮；列表与详情不显示引擎名；`GPU FABRIC / <数量> DEVICES` 正常显示（对应 `P-UI-004`～`P-UI-006`、`P-BSL-006`）。
-
-### CUJ 2: 可见模型容量缩至 0 时的详情清空与条件焦点回退
-
-*   **Given**: 浏览器已加载非空模型配置并关联 GPU 高亮。场景 A 中用户将键盘焦点置于某可见模型按钮上；场景 B 中用户将键盘焦点置于页眉 `#theme` 按钮或底部 `Models` 服务按钮上。
-*   **When**: 模型列表轨道 `[data-list-body="model"]` 可用高度缩至不足 1 行（触发 `ResizeObserver` 使可见容量变为 `0`），随后再恢复自然高度。
-*   **Then**: 常规高度下按 `Tab` 键不会停留在 `#models` 容器上；容量缩至 `0` 时，两场景下模型列表均留白（不显示 `No models configured`）、右侧 `#detail` 清空且所有 GPU 行 `data-linked="false"`；场景 A 焦点自动落到 `#models`（`aria-label="Choose a model"`），场景 B 焦点保持在原面板外按钮不被抢夺；高度恢复后自动选中首个可见模型并恢复详情与 GPU 关联高亮（对应 `P-UI-007`～`P-UI-009`）。
-
-### CUJ 3: `DOCKER` 面板在四类容量与配置状态下的固定标题呈现
-
-*   **Given**: 浏览器在桌面 `1280×900` 与窄屏 `390×844` 下依次接收常规容器列表、超量容器列表、已配置容器但 `[data-list-body="docker"]` 高度缩至不足 1 行、以及 `containers: []` 空配置。
-*   **When**: `Dashboard.renderDocker` 根据快照与容器轨道尺寸完成绘制。
-*   **Then**: 四种状态下 `#docker legend` 始终固定显示 `DOCKER`（无 `/ <数量>` 后缀）；零可见容量且已配置容器时轨道留白，仅 `containers: []` 时显示一次 `No containers configured`（对应 `P-UI-010`、`P-UI-011`）。
-
-## Technical Plan (Architecture)
-
-<a id="对象与时序"></a>
-
-### 类与对象简介
-
-| 图中名称 | 简介 |
+| 图中名称 | 职责 |
 | --- | --- |
-| `Document`（对象别名 `Doc`） | 浏览器单标签页 DOM 文档对象，持有静态 HTML 骨架（含 `#docker`、`#vllm`、`#models`、`#detail`）并派发键盘、尺寸与可见性事件。 |
-| `DashboardBoot`（对象别名 `Boot`） | 内联于 `index.html` 的启动守护类，监督同版 CSS 与 JS 在 8 秒内就绪并在失败时执行指数退避整页刷新。 |
-| `Dashboard`（对象别名 `View`） | 页面视图控制器类，持有最新完整快照、主题与可见模型选择，负责像素容量测量、DOM 原子更新、焦点回退与断连退避重连。 |
-| `HistoryWindowClock` | 近 60 秒曲线步进时钟类，基于宿主发布单调秒与本地接收时刻投影不回退的每秒窗口右缘。 |
-| `LiveFeed`（对象别名 `Feed`） | 同源 `/api/live` 流读取器类，校验 `X-Joi-Sent-At` 新鲜度并逐行解码交付协议 v1 `SnapshotEnvelope`。 |
-| `WebApplication`（对象别名 `Web`） | 同机 Web 容器只读 ASGI 服务角色，提供同版静态资源与共享宿主订阅的 `/api/live` NDJSON 数据流。 |
-
-### 简化类图
+| Document（页面） | 每个标签页拥有独立文档并派发启动、键盘、尺寸及卸载事件。 |
+| DashboardBoot（启动器） | 随 HTML 内联，观察同版资源及 DOM 就绪，拥有启动期限并呈现资源错误。 |
+| Dashboard（视图） | 持有当前完整帧、可见模型选择及主题，绘制加载、实时或错误页面。 |
+| HistoryWindowClock（图表时钟） | 根据最近可信的宿主发布时间投影下一秒步进坐标，保留上次已显示的右缘。 |
+| LiveFeed（数据流） | 读取一次同源 HTTP 响应，按整行交付 UTF-8 JSON，管理超时和关闭。 |
+| WebApplication（Web） | 为页面的唯一数据 GET 提供已验证的全帧和心跳。 |
 
 ```mermaid
 classDiagram
     class Document
+    class Dashboard {
+        +start()
+    }
     class DashboardBoot {
         +start()
     }
-    class Dashboard {
-        +start()
-        +install(frame, at, utc)
-        +render(focusSelected)
-        +renderGpus()
-        +renderDocker(containers)
-        +renderModels(models, focused, focusSelected)
-        +renderDetail(model)
-        +end()
-    }
     class HistoryWindowClock {
         +publish(publishedAt, receivedAtMs)
-        +rightEdge(nowMs) float
+        +rightEdge(nowMs)
     }
     class LiveFeed {
         +start(accept, fail, waiting)
-        +setVisible(visible) bool
+        +setVisible(visible)
         +close()
     }
     class WebApplication
-
     DashboardBoot --> Document
     DashboardBoot ..> Dashboard
     Dashboard --> Document
@@ -115,8 +40,6 @@ classDiagram
     LiveFeed ..> WebApplication
 ```
 
-### 关键交互时序图
-
 ```mermaid
 sequenceDiagram
     participant Doc as Document
@@ -124,169 +47,89 @@ sequenceDiagram
     participant View as Dashboard
     participant Feed as LiveFeed
     participant Web as WebApplication
-
-    Doc->>Boot: 解析 HTML 骨架（legend="MODELS"，#models aria-label="Choose a model" tabindex="-1"）
-    Boot->>View: DOM、dashboard.js 与屏幕 CSS 就绪后启动一次
-    View->>Feed: start(accept, fail, waiting)
+    Doc->>Boot: 解析 HTML 时开始观察本版资源
+    Boot->>View: DOM、JS 就绪且本版 CSS 已启用于屏幕后启动一次
+    View->>Feed: start(accept, fail)
     Feed->>Web: GET /api/live
-    loop 实时快照或心跳帧
-        Web-->>Feed: NDJSON 行（protocol_version=1 脱敏快照）
-        Feed-->>View: install(frame, receivedAtMs, utcMs)
-        View->>Doc: 由 renderDocker 与 renderModels 原子更新固定 DOCKER 标题及无 h2 模型列表
-        View->>Doc: 由 renderGpus 与 renderDetail 同步 GPU 高亮、详情指标及 60s SVG 曲线
+    loop 同一响应
+        Web-->>Feed: 快照或心跳的字节
+        Feed-->>View: 完整信封与接收时刻
+        View->>Doc: 原子更新当前选择、数值与历史
     end
-    opt ResizeObserver 触发可见模型缩至 0
-        Doc->>View: render(false)
-        View->>Doc: 清空可见按钮、#detail 与 GPU data-linked
-        alt 原 activeElement 为 [data-model-id] 按钮
-            View->>Doc: #models.focus({preventScroll: true})
-        else 原焦点位于面板外控件
-            Note over View,Doc: 保持外部控件原焦点不变
-        end
-    end
+    Feed-->>View: 首连失败、读错、超时或 EOF
+    View->>Doc: 显示错误并隐藏指标
 ```
 
-### 1. 页面生命周期、新鲜度与退避重连（保留现状）
+同源 `/` 的 HTML 先显示 “Loading dashboard…”。本版 DOM 和脚本就绪、样式已在屏幕生效后启动一次 Dashboard。模板使用非阻塞的打印媒体链接预取 CSS，加载成功时切到 all，在启动期间即可显示原生状态文字。文档自身从解析起观察资源，加载失败、缺少入口或超过 8 秒时，以原生 HTML 显示资源不可用提示，并按指数退避（2s 起步、上限 30s、±20% 抖动）自动刷新页面以取得新版本资源（也可手动立即刷新）。pagehide 在加载阶段撤销启动资格并取消待执行的自动刷新；若随后经 `pageshow.persisted` 恢复则重新触发退避刷新。见[同版资源](web.md#http-契约)。
 
-保留 `DashboardBoot`、`LiveFeed` 与 `Dashboard` 的既有流式连接契约不变：
+资源就绪后显示 “Connecting to collector…”。LiveFeed 负责单次同源 `fetch('/api/live', {mode: "same-origin", redirect: "error"})` 流校验与解码，流接口 `accept(envelope, receivedAtMs, utcMs)` 原子交付完整记录，后两项是文档单调毫秒与从本次连接 HTTP Date 估算的 UTC 毫秒（未知为 null）。增量解码支持跨块 UTF-8、单块多行与截断末行。非 200、重定向、错误 MIME、非法 UTF-8 或记录、EOF、超时终止当前流后，由 Dashboard 默认按指数退避（2s → 4s → 8s → 16s → 30s，含 ±20% 抖动）自动重建新流：若页面已渲染过快照，则**保留最后一帧画面并暂停 1 秒图表推进**，在视口**顶部中间**叠加醒目的警告状态条（含断连提示、重连倒计时及 `Retry` 按钮）；若尚未收到首帧，则保持隐藏仪表并显示重连状态。重连成功收到新鲜帧后，清除状态条、重置退避计数并无缝恢复实时更新（保留当前主题与仍可见的模型选择；若 `instance_id` 变化则清空旧历史并重新锚定 60 秒时钟）。见[接口骨架](../../src/joi_observer/web/static/dashboard.js)。
 
-- 首屏初始显示 `Loading dashboard…`，同版 DOM、脚本及 `media="all"` 样式表在 8 秒内就绪后切换为 `Connecting to collector…` 并启动 `Dashboard`；资源失败或超时显示 `#asset-error` 并按 `2s..30s`（`±20%` 抖动）指数退避自动刷新。
-- `LiveFeed` 读取 `/api/live`，要求 HTTP `200`、`Content-Type: application/x-ndjson` 及合法非负 `X-Joi-Sent-At` 宿主单调秒；按 `F = max(published_at, F + 0.999 × Δ)` 检验每帧年龄，年龄 `> 5s` 时丢弃旧帧并在已渲染画面顶部居中叠加 `Waiting for a fresh snapshot…`；前台 `12s`（后台切回 `2s` 追赶期）无严格前进的新鲜帧或流断开时，保留末帧静态画面、暂停 1 秒图表推进、叠加顶部重连警告条（含倒计时与 `Retry` 按钮）并按 `2s → 4s → 8s → 16s → 30s` 自动重连。重连收到新 `instance_id`（如管理员轮换密钥重启采集服务，`P-CFG-018`）时自动清空 `this.histories` 并重建 `HistoryWindowClock`。
+前台从发起 fetch 起最多等待 12 秒取得首条新鲜整行，此后只有发布时间前进的新鲜记录才延长下次截止时刻。处理响应头或安装记录时检查同一单调期限，前台到期时即使定时回调迟到也触发当前流断开并进入退避重连。每个新文档默认选择 Twilight 和首个可见模型。普通快照、心跳及重连恢复均保留当前文档已选主题和仍可见的模型。前台活跃时尽力申请 Screen Wake Lock 以减少展示屏误熄屏。
 
-### 2. 响应式布局、通用命名与 DOM 结构（`REQ-001` 更新下半屏与侧栏栅格）
+**普通标签切换与离线恢复。** Dashboard 在 `visibilitychange` 时将当前可见性传给当前活跃 `LiveFeed.setVisible(visible)`。已经正常展示的文档隐藏后继续读取原流、检查记录年龄，挂起期内由 JS 停顿造成的无进展在恢复可见时判断。恢复可见时，若原流仍健康且原 12 秒期限已过，`setVisible(true)` 返回 true：Dashboard 保持上一帧画面可见、暂停 1 秒推进，并在顶部中间叠加 “Waiting for a fresh snapshot…” 状态条，给原流最多 **2 秒** 追赶；若 2 秒内未追上或原流已断，自动切入指数退避重连流程。若页面正处于断连退避等待，切回前台或收到 `online` 事件时在满足 1 秒冷却后立即发起一次重连。`pagehide` 挂起并关闭活跃流及定时器避免后台泄漏；若随后通过 `pageshow.persisted` 从 bfcache 恢复，则自动重新建立实时连接。
 
-画布维持 `1280×900` 桌面（`height: max(100svh, 73em)`，`padding: 16px`）、`<= 850px` 中屏（左模型栏 `166px`、`padding: 12px`）与 `<= 600px` 窄屏（如 `390×844`，`height: max(100svh, 126em)`，`padding: 10px`，硬件单列、模型按钮位于顶部单行三等列）的三档响应式结构，保留 Twilight（默认）、Hologram、Nebula、Amethyst 四套主题配色。
+**记录新鲜度。** HTTP 200 响应须有唯一的 `X-Joi-Sent-At`，值为发头时的宿主单调秒（有限非负 ASCII 数字）；缺失或非法时停止本次请求。以该时刻作为首个宿主时间下界 F，在收头时绑定浏览器单调时钟。处理每条合法记录前按本地经过秒数 Δ 先算 `F = max(F + 0.999 × Δ, published_at)`，比较 `F − published_at`，并记下本次本地时刻。如果年龄大于 5 秒，丢弃整条记录，保留最近新鲜帧及原截止时刻。已进入实时页时通过 waiting(true) 显示 “Waiting for a fresh snapshot…” 状态提示，仍可辨认上一份有效画面；首次尚无有效帧时继续显示初连加载态。前台原 12 秒期限内（后台恢复见上文）收到新鲜且发布时间严格前进的记录后安装新值并以 waiting(false) 清除提示，持续积压到期则整页锁存刷新错误。相同状态重复通知无需派发；相同发布时间不会使等待提示消失。新鲜但发布时间相等的合法帧可替换数据，不能延长期限。判据针对整帧发布时间，来源的 sampled_at、指标是否变化和对象 STALE 均不影响它。0.999 是保守速率，在浏览器钟相对宿主快至约千分之一时也不会累积虚假年龄；单向响应无法精确测出首个响应头的在途耗时，也无法可靠区分增长速度落在钟差余量内的缓慢积压与正常钟差。5 秒阈值比较的是可推断的年龄下界。页眉与绘图右缘各用自己的时间基准。
 
-`src/joi_observer/web/static/index.html` 与 `dashboard.css` 的下半屏 DOM 及样式契约调整如下：
+## 从原稿落到窗口
 
-| 位置 | 既有实现 | `REQ-001` 目标契约 |
+优先核对 1280×900 桌面和 390×844 窄屏，使用 CSS 像素、浏览器 100% 缩放。按 2026-11-19 现场反馈，正式画布铺满浏览器内容区，外边距为 0、宽度为 100%，默认内边距 16px。基准字号 12px、行高 1.55，按 Cascadia Code、SFMono-Regular、Consolas、Liberation Mono、monospace 的本地等宽字体栈回退。全页上下区域各占内容高度一半，字符字标使用三行有效图形，省去原稿末尾的空白行，为日常五卡配置保留硬件空间。桌面总高度取 `max(100svh, 73em)`，窄屏取 `max(100svh, 126em)`；独立于条目数量。允许随视口高度产生正常的整页纵向滚动。
+
+| 部位 | 桌面 | 窄屏与变化点 |
 | --- | --- | --- |
-| 下半屏 `<fieldset id="vllm">` 标题 | `<legend>vLLM</legend>` | 保留元素 `id="vllm"`（维持内部选择器稳定），将标题改为 `<legend>MODELS</legend>` |
-| 模型选择侧栏 `<aside id="models">` | `aria-label="Choose a vLLM model"`，内含 `<h2 tabindex="-1">Models</h2>` 与 `<div data-list-body="model"></div>` | 改为 `<aside id="models" aria-label="Choose a model" tabindex="-1"><div data-list-body="model"></div></aside>`，**彻底移除内部 `<h2>` 元素** |
-| `#models` CSS 布局 | `display: grid; grid-template-rows: auto minmax(0, 1fr);` 及 `#models h2` 样式 | 删除 `#models h2` 规则；桌面端 `#models` 改为单行 `display: grid; grid-template-rows: minmax(0, 1fr);`（使唯一子项 `[data-list-body="model"]` 占满 `#models` 全部高度 `H`），并补充 `#models:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }`；`<= 600px` 窄屏保持 `border: none; padding: 0` 与三等列 `[data-list-body="model"]` |
-| 底部 `<nav aria-label="Services">` | `<button type="button" aria-current="page">vLLM</button>` + 禁用 `WebUI` | 激活按钮改为 `<button type="button" aria-current="page">Models</button>`；`WebUI` 保持 `disabled title="Planned"`；末行 `<footer>` 保持 `↑↓ Select model` 与 `t Theme` |
-| 左上角 `#gpu legend` | `GPU FABRIC / <count> DEVICES` | **保持不变** |
+| 品牌 / 状态行 | 左侧保留分色字符字标和完整 Joi::Observer 可访问名称，右侧放置品牌徽标 logo.svg。下一行左侧 hostname / system，右侧依次放置主题按钮与 HH:mm:ss UTC | 画布内容宽度 ≤520px 用文本字标；字标不随窗口高度改变，避免最大化时页眉变高反而减少 GPU 容量。长主机名可省略，保留主题按钮与时钟 |
+| 硬件上半屏 | GPU : 主机列 = 1.55 : 1，间隔 12px。右列自上为 Host Resources、Storage、Docker，前两项占所需高度，Docker 使用余量 | 视口 ≤850px 比例 1.3 : 1、间隔 8px、内边距 12px。≤600px 改单列，内边距 10px；GPU 占上半屏硬件内容区的 48%，Host/Storage/Docker 堆叠于余下区域 |
+| 下半屏 vLLM | 190px 左模型栏、16px 间隔、余宽详情。两组队列并排、四个指标横排，曲线延展填满详情剩余高度 | ≤850px 左栏 166px、间隔 12px。≤600px 模型按钮为顶端单行三等列；详情置于下一行，指标为二列两行，队列仍并排 |
+| 底栏 | vLLM 当前、WebUI 禁用且标记 Planned；末行只提示 ↑↓ Select model 与 t Theme | 相同键义，保留浏览器正常 Tab 导航与整页滚动 |
 
-### 3. 容量裁剪、`DOCKER` 无后缀标题与零容量焦点回退（`REQ-001` 拟议变更）
+Web 端默认主题为 Twilight（背景 `#15051f`、表面 `#200c2e`、边框与空轨 `#58367a`、正文 `#f3eef8`、弱文字 `#9b89b5`、选中底色 `#311748`、主色 `#cb94f5`、副色 `#79b4ff`），另提供 Hologram（`#7b9fff` / `#e570d0`）、Nebula（`#b884f0` / `#f082b8`）与 Amethyst（`#c084fc` / `#e2d4f0`），四套主题统一共用告警色 `#ffa45b`。GPU 标题、选中项边/名、关联卡条、主题按钮、图线和活动服务下划线用主色。模型按钮和底部当前服务按钮的键盘焦点轮廓也使用主色，方向键切换、Tab 导航及点击时保持边框颜色一致。其余硬件面板及 vLLM 的 legend、路由和 CPU/RAM 填充用副色。正常非关联卡用弱色，等待及异常有对应文字提示。详情的 RUNNING/WAITING 数值为 24px、指标值 16px，采用等宽数字、500 字重，标签/标题分别参考原稿 11px 和 14px。缺值的破折号及 N/A 保持普通字重。
 
-GPU、Docker、模型三个列表轨道 `[data-list-body="gpu|docker|model"]` 继续无内边距、无边框，在布局后以 `getBoundingClientRect().bottom` 实测完整容纳的最大有序前缀，将越界尾项从 DOM 中移除（隐藏项不进入鼠标点击、`Tab` 或 `↑↓` 导航顺序）。
+## 容量、选择与交互
 
-#### 1. `DOCKER` 面板标题与空态/零容量区分（`renderDocker`）
+容量在布局完成后按 CSS 像素确定。在自然布局中，最后一个可见行之后若还能放入下一完整配置行（含组头和间隔），则须继续显示。GPU、Docker、模型各有独立列表轨道 `[data-list-body="gpu|docker|model"]`。legend、标题、面板边距和固定分隔由外层布局先行分配；轨道自身没有内边距和边框，其实际高度就是可用高度 H。条目从顶部开始排列，行间距只在两条之间计一次。保留小数像素，显示有序前缀中能完整容纳的最大项数。组头属于相应首行的占用。数量、名称、状态变化均不能撑高轨道。
 
-- `this.byId("docker").querySelector("legend").textContent` **始终固定为 `"DOCKER"`**，移除原 `visible === entries.length ? "DOCKER" : "DOCKER / " + entries.length` 的数量后缀分支。
-- 内容区区分两种零可见行场景：
-  - **真实空配置（`containers.length === 0`）**：在 `[data-list-body="docker"]` 内渲染单条 `<span class="dim">No containers configured</span>`。
-  - **已配置容器但可见容量为 `0`（`containers.length > 0` 且 `visible === 0`）**：`fitRows` 裁除全部放不下的 `.docker-row`，因 `entries.length > 0`，**不追加** `No containers configured`，内容区保持留白。
+| 区域 | 容量与测试边界 |
+| --- | --- |
+| GPU | 按快照顺序取完整卡片前缀，逐个累加卡片实高、行间距和本组首卡所需的组标题/分隔。第一条放不下即停止，标题随首卡原子出现，只显示完整行。GPU 数量来源为真实 inventory；仅有可靠映射时使用 GPU 范围、TP n / SHARED 组标，组语义沿用[硬件设计](hardware.md)。 |
+| Docker | 按 metadata.containers 顺序。行高为 `1lh + 4px`，容量为 `floor(H / rowHeight)`，包含刚好贴合底边的一行。配置 id 占左侧，状态槽右对齐；失败行仍占原位。 |
+| 模型 | 桌面列表标题下，若按钮实高 h、间隔 g=5px，容量为 `floor((H+g)/(h+g))`，取有序前缀。窄屏只分配一整行给按钮，能完整容纳该行时显示至多三个，列间隔 5px。标题计所有配置模型。 |
 
-#### 2. 模型侧栏容量、空态与条件焦点回退（`renderModels`）
+所有可见行分别以 `data-gpu-id`（UUID）、`data-container-id`、`data-model-id` 标识。模型按钮 `aria-pressed` 表示选择，GPU 行 `data-linked` 与实际主色强调同步。隐藏项不进入点击、焦点或 ↑↓ 顺序。容量为零时轨道保持空，Docker 在已有标题区显示配置总数（如 DOCKER / 4），模型标题保留总数。只有真实空配置才显示对应空态。尺寸变化由 ResizeObserver 触发；选中项仍可见时保持其 id，被截掉时改选首个可见项。若键盘焦点在消失的按钮上，将焦点转到新的选中按钮，零容量时转到可编程聚焦的模型标题。面板外已有焦点保持原位。无可见模型时清除详情和 GPU 选择，重新容纳时建立首选。
 
-- 桌面视口下候选集合为全部 `metadata.models`（按钮高 `h`、行距 `g = 5px` 时容量 `floor((H + g) / (h + g))`）；窄屏（`matchMedia("(max-width: 600px)").matches`）候选集合先取 `models.slice(0, 3)`，再经 `trimRows(track, entries)` 校验该单行在当前轨道高度内是否完整可见（高度不足单行时 `count === 0`）。
-- 选中项维护：`this.visibleModels = candidates.slice(0, count).map(m => m.id)`；若当前 `this.selected` 仍在 `this.visibleModels` 内则保留，否则回退为 `this.visibleModels[0] ?? null`。
-- 空态与零容量区分：
-  - **真实空配置（`models.length === 0`）**：在 `[data-list-body="model"]` 内追加单条 `<span class="dim">No models configured</span>`，`this.selected = null`。
-  - **已配置模型但可见容量缩至 `0`（`models.length > 0` 且 `count === 0`）**：`[data-list-body="model"]` 保持**留白**（不显示 `No models configured`），`this.selected = null`；随后 `renderGpus()` 因 `this.gpus.byModel.get(null)` 为空将全部 GPU 行设为 `data-linked="false"`，`renderDetail(undefined)` 清空右侧 `#detail`（不残留旧指标或 SVG 曲线）。当容器高度恢复使 `count > 0` 时，`this.selected` 自动设为 `this.visibleModels[0]`，同步恢复右侧详情与 GPU 关联高亮。
-- **精确无障碍焦点回退规则**：
-  - `render(focusSelected = false)` 在重排 DOM 前记录 `const focused = this.page.activeElement?.dataset.modelId;`（仅当原焦点位于某个带 `data-model-id` 的模型按钮上时，`focused` 为字符串 ID；若原焦点位于 `#theme`、底部 `Models` 按钮或 `body` 等面板外元素上，`focused` 为 `undefined`）。
-  - `<aside id="models" aria-label="Choose a model" tabindex="-1">` 携带 `tabindex="-1"`：浏览器常规 `Tab` / `Shift+Tab` 顺序遍历**绝不停留**在该容器上，仅允许脚本编程调用 `.focus()`。
-  - 在 `renderModels` 末尾：仅当 `focused !== undefined || focusSelected` 为真时执行焦点迁移——目标 ID 取 `const target = !focusSelected && this.visibleModels.includes(focused) ? focused : this.selected;`，在当前可见按钮 `entries.slice(0, count)` 中查找 `node.dataset.modelId === target` 的按钮；找到则聚焦该按钮，找不到（即 `count === 0` 可见模型缩至 `0`）则调用 `this.byId("models").focus({preventScroll: true})` 将焦点平稳回退至侧栏容器；当 `focused === undefined && !focusSelected` 时不调用任何 `.focus()`，绝不抢夺面板外控件焦点。
+单击模型或无修饰 ↑↓ 只在可见前缀内移动，末端停止，方向键不循环。无修饰 t 循环切换 Twilight / Hologram / Nebula / Amethyst；按钮支持键盘原生激活，组合键、可编辑输入和浏览器刷新遵循浏览器默认行为。移除 Quit、概念页切换、模拟故障或历史平移提示。名称以文本节点输出，长名称可省略并保留可访问完整文本；同名 id 的选择互不合并。按键、主题、缩放或绘制均不请求数据。
 
-<a id="指标映射"></a>
+## 指标映射
 
-### 4. 指标映射与 Basalt 展示契约（保留现状并核对多引擎一致性）
+每条记录须为可解码的 UTF-8 JSON、协议 v1，并具备完整的 metadata、snapshot 及其对象数组。协议或连接失效进入整页错误。合法的空数组、`sampled_at=null`、尚无指标和单一来源 STALE 均进入实时页面；按生效元数据保留配置身份和顺序。每帧原子替换。适用但未知为 `—`，不适用为 `N/A`，有效零显示 0。整数标签按精确十进制值排版；长整数可用带完整指数的科学记数，完整值留在 title 或可访问名称中。浏览器按同一 HTTP 流的顺序消费，避免把 sequence/revision 转为 JS Number 去重。可见详情数值以 `data-metric` 标识协议指标名。四个同屏指标的每个 `data-metric-slot` 包含实际可见的标签 `data-metric-label`、单位 `data-metric-unit` 和相应数值，便于核对三者属于同一槽位。单位、二进制容量与舍入见[硬件](hardware.md)、[vLLM](vllm.md#10-展示与固定布局)。
 
-由上游 IPC（`ipc/protocol.py`）与 Web 数据通道强制保证 `protocol_version === 1` 白名单投影（使 `/api/live` 下发的 `metadata.models[]` 仅含 `id`、`type`、`name`、`served_model_name`、`gpu_ids`、`explicit_port`、`effective_port` 共 7 项字段，不含 `engine`、`api_key` 或 `api_key_file`），前端 `readPublication` 继续校验信封版本与上述消费字段的存在性及类型结构。所有模型统一从 `snapshot.objects` 查找 `vllm/<model.id>`：
+| 展示 | 取值与失败表现 |
+| --- | --- |
+| 页眉 | 生效元数据的 hostname/system；收到本次 live 响应头时，以其中 Date 和本地单调钟锚定估计 UTC。显示 HH:mm:ss UTC，在时钟的 title 或可访问名称标注 “Estimated host UTC at connection”。缺失/非法为 `—`。重新打开页面时重新校准；精度见[数据通道](web.md#完整帧时间与失败)。 |
+| GPU | 快照 `gpu` 对象的 index、name、显存 used/total、utilization_percent、temperature_c、power_w。沿用原稿的 meter 和 16 个可见色块，填充段数按利用率四舍五入，未知为空轨。卡片上下各留 3px 内边距，温度/功率列固定占用 8ch；相同视口中，GPU 条的轨道宽度不受功率数字长度影响，利用率只改变填充段数。UUID 可精确匹配保留卡，十进制索引只匹配新鲜且唯一的已采样索引。全量身份决定关联，可见前缀决定绘制。首先保留已知 GPU 槽及各自状态；仅当没有已知槽、inventory 已成功采样且 device_count=0 时显示 No NVIDIA GPUs。无槽且未盘点显示未知，盘点失败在标题标 STALE。 |
+| Host / Storage | `host/cpu` 的 cpu_percent 及 `host/ram` 的 ram_percent 各用有可访问名称的 20 段 meter，轨道宽度为 Host 面板内容区的 50%，随窗口尺寸变化；填充段数沿用 GPU 的取整规则。CPU 百分比一位小数，RAM 已用/总计 GiB 或 TiB 整数。按 metadata.mount_points 与 `storage/mount-i` 对应，最多三项；GiB 整数、TiB 一位，独立强调一位小数的已用百分比。无挂载为 No mount points configured。局部失败保留合法旧值并标 STALE。 |
+| Docker | 按配置 id 显示 Running、Exited 等协议状态，健康 Running 用主色；失败时状态槽改为 STALE。首次未知为 `—`，空配置为 No containers configured。 |
+| 模型列表 / 标题 | 按 `models[i].id` 对应 `vllm/<id>`。列表显示 name、类型、可选的显式端口、running/waiting 及该项状态。详情标题显示服务已回退的 served_model_name，路由只显示 `:<effective_port>`。空配置仅有 No models configured。 |
+| 状态 / 队列 | 按优先级取状态：stale=true 显示 STALE（包括仍有旧计数时）；否则未采样或缺 running/waiting 为 `—`；其余按 waiting>0 为 QUEUED、等于零为 READY。其他来源继续更新。详情显示 running、waiting 和服务的 total，省略分母。WAITING 下方的说明在 Chat 显示 Avg queue 和 queue_seconds 的秒数，在 pooling 显示 Unit: seq。 |
+| 四个指标槽 | Chat 依次 decode_rate、prefill_rate（tok/s）、ttft_seconds（s）、kv_cache_percent（%）；Embedding / Reranker 依次 rate（seq/s）、queue_seconds（s）、latency_seconds（s）、KV CACHE 的 N/A。vLLM 区域带小数的数值（含队列均值与历史图标题实时值）最多保留 3 位小数（四舍五入并去掉末尾多余的 0）。 |
 
-- **名称与路由**：列表卡片 `.model-name`（及 `title`）展示 `model.name`，次行展示大写 `model.type`（`CHAT`/`EMBEDDING`/`RERANKER`）与可选 ` / :<explicit_port>`，末行展示 `{running} running` 与 `{waiting} waiting`；右侧详情 `<h2>`（及 `title`）展示服务端已回退的 `model.served_model_name`，路由展示 `:<effective_port>`。列表与详情均不展示引擎类型标识。
-- **状态与数值格式**：`source.stale === true` 显示告警色 `STALE`；否则未采样或缺 `running`/`waiting` 显示 `—`；否则 `waiting > 0` 显示告警色 `QUEUED`（且右侧 `WAITING` 数字加 `.warn`），`waiting == 0` 显示 `READY`。四个 `[data-metric-slot]` 对 `chat`（含 `vllm` 与 `basalt`）依次绑定 `decode_rate`（`tok/s`）、`prefill_rate`（`tok/s`）、`ttft_seconds`（`s`）、`kv_cache_percent`（`%`），小数按 `halfExpand` 最多保留 3 位去尾零（`title` 属性保留精确十进制/浮点字符串），`value === null` 时添加 `.missing` 类（普通字重 `400`）显示 `—`，`applicable === false`（仅 `embedding`/`reranker` 的不适用槽位）显示 `N/A`。
-- **Basalt 特定状态在前端的表现**：
-  - Basalt 就绪态健康无正容量时，服务端下发 `stale: false` 且 `kv_cache_percent.value: null, applicable: true`，前端 `[data-metric="kv_cache_percent"]` 立即由旧百分比刷新为普通字重 `—`（非 `N/A`），模型状态保持 `READY`/`QUEUED`；
-  - Basalt 就绪态正容量时，例如 `1 / 3 * 100` 下发有限浮点数，前端文本显示 `33.333`、`title` 保留精确浮点字符串；
-  - Basalt 进入未就绪或采集故障 `STALE` 时，卡片与详情显示 `STALE`，`running`、`waiting`、`total`、`decode_rate`、`prefill_rate`、`kv_cache_percent` 保持冻结旧值，`ttft_seconds` 与 `.queue-caption`（`Avg queue <val> s`）在旧区间满 60 秒过期后自然变为 `—` 与 `Avg queue —`（不残留 `s` 后缀）。
+## 近 60 秒曲线
 
-<a id="近-60-秒曲线"></a>
+**窗口位置。** 标题指标在收齐新帧时更新，图的时间轴允许每秒向左跳一步。`HistoryWindowClock` 在文档首次得到新鲜帧时保存首个宿主发布时间 P₀ 和最近一次可信锚（发布时刻 Pᵢ，本地接收时刻 tᵢ）。首帧和后续严格前进且通过新鲜度检查的帧建立或替换最近锚；不累计历次估算偏移。每次绘制，以本地单调秒 t 求候选 `C = P₀ + floor((Pᵢ − P₀) + (t − tᵢ))`，实际右缘 `R = max(上次已显示的右缘, C)`，首次右缘为 P₀。显示闭区间 `[R − 60, R]`。远端时钟较慢或该帧有延迟时，已显示右缘可暂停，直到基于宿主新锚的候选追平；长期微小时钟速率差不会叠加到一个永久偏移。整个计算使用同一 performance.now() 起点，保留秒的小数部分。迟到帧、切换模型、主题及尺寸变化都不得使窗口右缘的时间减小；同一视口内保持绘图区左右边界稳定，纵轴刻度文字变宽时，同一历史点的屏幕横坐标仍只能保持或减小。已收帧中时间略晚于当前步进右缘的样本在下个涵盖它的窗口显示，保留原采样时间。每秒唤醒一次即可；定时器迟到直接赶上当前步，无帧无输入时也淘汰过期点。失联停图，新文档用其首帧建立新时基。例如发布时刻 100 首次到达，4 秒后才收到发布时间 101 的帧，此时右缘保持 104，采样时间 42 的旧点继续留在窗外。
 
-### 5. 近 60 秒平滑曲线（保留现状）
+**曲线形状。** Chat 使用 `decode_rate`（tok/s），Embedding 与 Reranker 使用 `rate`（seq/s）。切换模型时一起更新图标题、单位和该模型的历史。按真实 `sampled_at` 投影观测到坐标轴，遇失败、未知、不适用或缺字段就结束当前段。为稳定窗口左端的交点与切线，每个模型在连续重叠快照之间最多保留当前首点之前的两条边界观测，先按连续段生成曲线，再裁切至可见的 60 秒绘图区。边界观测只参与插值；空历史或无重叠快照清除旧边界，缺口始终分段。过期孤点及完全过期段不绘制。单点画可见实心圆。对至少两点的连续段，R4 将 [Neon Grid 原稿](joi-observer.html)的纯路径函数 `historyCurve(points)` 移入随包 JS，传入该段的 `{x, y}` 坐标。返回的 SVG 路径用于描边，同一路径末尾闭合至零基线形成该段的填充。两个点连成直线，多点平滑穿过观测值，在局部峰谷共用水平切线，各段保持在相邻样本值域内。插值仅用于绘图。
 
-`HistoryWindowClock` 与 `drawHistory` 保持既有算法：以单调不减步进右缘 `R` 绘制闭区间 `[R - 60, R]`，Chat 模型绘制 `decode_rate`（`tok/s`），Embedding/Reranker 绘制 `rate`（`seq/s`）。连续有效观测点通过 `historyWithBoundary` 保留左边界最多 2 个锚点后由 `historyCurve` 生成平滑三次贝塞尔路径（`<path data-curve>` 与单主色垂直渐隐 `<path data-area>`），孤立有效单点绘制 `<circle data-point r="3">`，有效零值绘于零基线。当 Basalt 模型处于未就绪 `STALE`、采集故障 `STALE` 或刚恢复首轮（当轮 `decode_rate` 为 `null`）时，自动结束前一段留下断口，恢复第 2 轮绘出缺口后首个孤点 `<circle data-point>`，第 3 轮起连成新曲线段；而健康无 KV 容量刷新 `KV CACHE / %` 为 `—` 时 `decode_rate` 持续有效，曲线保持单一连续段不断开。
+实际刻度独立确定样本在屏幕的位置。横轴可见的 `data-time-tick` 组内文本以 SVG 文本锚点对齐该时刻；纵轴 `data-value-tick` 组内同时给出可见数字标签和对应水平网格线，用其实际位置作纵向尺度。横轴标 −60、−45、−30、−15、0 秒，图区宽度 <340px 时标 −60、−30、0。纵轴覆盖可见有效值，基线为零；空窗或全零保留非零尺度。描边宽 2px，必须实际可见。每段的 `data-curve` 与 `data-area` 共用同一曲线边界，孤点用 `data-point`。面积实际引用从上向下的单主色渐变，0%/.46、56%/.21、100%/.025 三个 stop；主题切换同时更新实际描边和填充。SVG 有可访问标题、最新指标和单位。无数据保留空轴，无拖动、平移、区间选择。
 
-## Alternatives Considered
+## 黑盒入口与验证边界
 
-### Alternative A: 在 `#models` 内保留视觉隐藏（`.sr-only`）的 `<h2 tabindex="-1">` 作为零容量焦点回退目标
+| 入口 | 验证对象 |
+| --- | --- |
+| [首屏测试](../../tests/test_web_dashboard.py) | 从包资源读取正式 HTML 并解析加载/隐藏区域、只读入口和同源资产，未取数时无演示主机或指标。 |
+| [流测试](../../tests/browser/live_feed.test.cjs) | Node 原生 fetch/Response/ReadableStream 配内存响应及可控时钟，验证拆分多字节字符、同块多帧、整数标签、两种时间域、首行/续行截止、坏行及 EOF。 |
+| [真实浏览器场景](../../tests/browser/dashboard_browser.py)与 [DOM 观察](../../tests/browser/observe_dashboard.js) | 通过 file 文档加载正式 HTML、CSS、JS 和已有 IPC 编码器生成的样本。两种视口测实际盒模型、两主题、超量前缀、模型选择、GPU 联动、有效零/未知/N/A/STALE、曲线缺口、两页故障隔离及同页刷新恢复。fetch 端返回内存 ReadableStream，所有输入来自夹具。 |
+| [共享快照对照](../../tests/test_web_snapshot_parity.py) | 已有多来源离线样本与 TUI 使用同一权威快照，复核完整 Web 行中包含的真实业务值。 |
 
-*   **Pros**: `renderModels` 中的 `heading.focus()` 选择器无需改为 `#models`。
-*   **Cons**: 在 DOM 中残留无可见语义的冗余标题节点，容易被 `innerText` 检查或屏幕阅读器重复朗读，且仍需小心处理 CSS Grid 行轨道占用。
-*   **Reason for Rejection**: 作者拒绝：直接移除 `<h2>`，将 `aria-label="Choose a model"` 与 `tabindex="-1"` 置于语义明确的 `<aside id="models">` 侧栏容器上，使 DOM 结构干净且直接匹配 `AC-006` 要求。
+流读取器的积压、追上和超时分支由 Node 的可控时钟验证。Chromium 通过本地 file 文档观察真实绘制。在日常场景核对 Docker 失败行由 Running 改显 STALE、健康行仍显示 Running。双页场景让第一页在非默认模型及主题下接收心跳和普通更新，再打开第二页核对两份选择。后台恢复场景核对旧仪表收起后能看到等待提示，并分别观察原流的新帧、EOF 或静默。[启动验收](../../tests/browser/dashboard_boot.py)用一次缺资源和两种已失去启动资格的文档验证刷新提示。正式采集样本在 Chromium 中以分段响应进入页面一次。
 
-### Alternative B: 给 `<aside id="models">` 设置 `tabindex="0"` 使其可直接聚焦
+[曲线验收](../../tests/browser/dashboard_chart_checks.js)在代表性的 Chat 场景中完整核对一次采样点位置、平滑转折、断口和面积边界。主题切换只核对实际描边与垂直渐隐填充是否跟随主色。该场景继续用扩大纵轴范围的迟到帧，逐帧比较同一存留点的屏幕横坐标，检查一秒步进和无回弹。三模型选择场景用各自不同的两个点核对速率曲线、图上单位及 WAITING 说明。入口和本轮基线见 [R2 交接](../dev-workflow/dev-1/REQ-002/handoff-r2.md)。
 
-*   **Pros**: 无需区分编程聚焦与常规键盘聚焦。
-*   **Cons**: 会把外层侧栏容器插入常规 `Tab` 键焦点序列，用户在页眉主题按钮与首个模型按钮之间按 `Tab` 时会多出一次无交互动作的容器停顿，损害常规键盘导航体验。
-*   **Reason for Rejection**: 作者拒绝：采用 `tabindex="-1"`，仅在可见模型缩至 `0` 且原焦点位于被隐藏模型按钮上时编程聚焦该容器，不插入常规 `Tab` 序列。
-
---------------------------------------------------------------------------------
-
-## Non-Functional Requirements
-
-*   **Accessibility（键盘无障碍与不抢焦点）**：所有动态文本继续通过 DOM 文本节点写入（杜绝 XSS）；`#models` 具备 `aria-label="Choose a model"` 与 `tabindex="-1"`，焦点回退严格限制在原焦点属于被隐藏 `[data-model-id]` 按钮的场景，绝不干扰页面其他控件操作。
-*   **Security & Privacy（前端零敏感信息）**：静态资源与 `/api/live` JSON 流不包含任何 `api_key`、`api_key_file` 或 `engine` 字段。
-*   **Layout Stability（跨视口像素容量稳定）**：在 `1280×900` 桌面与 `390×844` 窄屏（100% 缩放）下，移除 `#models h2` 后模型列表不溢出面板、不遮挡右侧或下方 `#detail`，零容量与真实空配置严格区分。
-
-### Additional Resources
-
-*   [整体设计](./architecture.md)
-*   [Web 数据通道设计](./web.md)
-*   [Web 容器部署设计](./web-deployment.md)
-*   [本机快照协议](./ipc.md)
-*   [多引擎模型采集与呈现设计](./vllm.md)
-*   [模型导航与服务入口设计](./navigation.md)
-*   [dev1-basalt 需求说明](../dev-workflow/dev1-basalt/concepts_brief.md)
-*   [看板通用命名与文档验证路径](../dev-workflow/dev1-basalt/REQ-001/feature-map/dashboard-naming-and-docs.md)
-*   [存量代码基线摘录](../dev-workflow/dev1-basalt/REQ-001/archive/R3/codebase-baseline.md)
-
---------------------------------------------------------------------------------
-
-## Detailed Implementation Plan
-
-### Target Files to Create/Modify
-
-#### 1. `src/joi_observer/web/static/index.html` ([Modify])
-
-*   **Type / Scope**: Web 看板静态 HTML 骨架
-*   **Proposed Changes**:
-    *   将 `<fieldset id="vllm">` 内的 `<legend>vLLM</legend>` 改为 `<legend>MODELS</legend>`。
-    *   将 `<aside id="models" aria-label="Choose a vLLM model"><h2 tabindex="-1">Models</h2><div data-list-body="model"></div></aside>` 改为 `<aside id="models" aria-label="Choose a model" tabindex="-1"><div data-list-body="model"></div></aside>`。
-    *   将 `<nav aria-label="Services">` 中当前激活按钮 `<button type="button" aria-current="page">vLLM</button>` 改为 `<button type="button" aria-current="page">Models</button>`。
-
-#### 2. `src/joi_observer/web/static/dashboard.css` ([Modify])
-
-*   **Type / Scope**: Web 看板响应式样式表
-*   **Proposed Changes**:
-    *   将桌面端 `#models` 的 `grid-template-rows: auto minmax(0, 1fr);` 更新为 `grid-template-rows: minmax(0, 1fr);`，移除已废弃的 `#models h2` 规则，并补充 `#models:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }`。
-    *   保留 `@media (max-width: 850px)` 与 `@media (max-width: 600px)` 下 `.model-layout`、`#models`、`[data-list-body="model"]` 与 `.model-button` 的三列顶栏排布规则不变。
-
-#### 3. `src/joi_observer/web/static/dashboard.js` ([Modify])
-
-*   **Type / Scope**: Web 看板前端视图与交互脚本
-*   **Proposed Changes**:
-    *   在 `Dashboard.renderDocker(containers)` 中：将 `legend.textContent = visible === entries.length ? "DOCKER" : "DOCKER / " + entries.length;` 改为固定 `legend.textContent = "DOCKER";`，保留 `if (!entries.length) track.append(element("span", "dim", "No containers configured"));` 不变。
-    *   在 `Dashboard.renderModels(models, focused, focusSelected)` 中：移除 `heading`（`#models h2`）查询与 `"MODELS / " + models.length` 文本写入；获取 `const rail = this.byId("models");`；在 `if (focused !== undefined || focusSelected)` 分支中按 `entries.slice(0, count)` 查找 `target` 对应可见按钮，无匹配可见按钮（`count === 0`）时调用 `rail.focus({preventScroll: true})`。
-
-#### 4. `tests/test_web_dashboard.py`、`tests/browser/dashboard_state_checks.js`、`tests/browser/observe_dashboard.js`、`tests/browser/dashboard_browser.py` ([Modify])
-
-*   **Type / Scope**: Web 静态骨架与真实离线 Chromium 浏览器测试
-*   **Proposed Changes**:
-    *   在 `test_web_dashboard.py` 中补充核对 `index.html` 的 `MODELS` 面板标题、`Models` 服务按钮、`aria-label="Choose a model"`、`tabindex="-1"` 及不含 `vLLM` 面板文案与 `#models h2`。
-    *   在 `dashboard_state_checks.js`（及关联浏览器检查脚本）中将原零容量断言（原检查 `#docker` 包含配置总数后缀、原检查 `activeElement === page.get("#models h2")`）迁移为 `REQ-001` 新契约：核对 `#docker legend` 在常规、超量截断、零容量与空配置下恒为 `"DOCKER"` 且已配置容器零容量时内容区留白不显空态文案；核对 `#models` 常规 `Tab` 键不可聚焦、可见模型缩至 `0` 时清空 `#detail` 与全部 GPU `data-linked`、原焦点在被隐藏按钮上时回退至 `#models`（`aria-label="Choose a model"`）、原焦点在外部按钮（如 `#theme`）时不抢夺焦点；补充验证桌面 `1280×900` 与窄屏 `390×844` 下 Basalt 指标与 KV 刷新/曲线行为。
-
-### Verification Plan
-
-在本地 Ubuntu 或本机 WSL Ubuntu 离线环境下（结合真实离线 Chromium 100% 缩放 `1280×900` 与 `390×844`）验证以下 R2 验证路径与关键契约点：
-
-*   **Web 通用命名、无引擎标识与 `GPU FABRIC` 保持**：覆盖 `P-UI-004`、`P-UI-005`、`P-CFG-017`——在桌面与窄屏视口核对 `<legend>` 为 `MODELS`、底部激活服务按钮为 `Models`、`#models` 的 `aria-label="Choose a model"` 且无 `MODELS / <数量>` 行、卡片与详情无引擎标识、`GPU FABRIC / <数量> DEVICES` 保持不变，且 `/api/live` 与整页 DOM 零密钥/路径泄漏。
-*   **桌面/窄屏布局、空态与零可见容量焦点回退**：覆盖 `P-UI-006`～`P-UI-009`——核对桌面左栏铺满裁剪、窄屏顶栏三列裁剪、空配置 `No models configured`、`#models` 不入常规 `Tab` 序、零可见容量清空 `#detail` 与 GPU `data-linked`、被隐藏按钮焦点回退 `#models`、面板外控件焦点不被抢夺及高度恢复自动重选。
-*   **`DOCKER` 面板固定无后缀标题与零容量留白**：覆盖 `P-UI-010`、`P-UI-011`——在桌面与窄屏视口核对常规、超量截断、零可见容量（已配容器留白不显空态）与空配置（显示 `No containers configured`）4 种状态下标题恒为 `DOCKER`。
-*   **Web 端 Basalt 指标、KV 刷新、`STALE` 与平滑曲线一致性**：覆盖 `P-BSL-006`、`P-BSL-011`、`P-BSL-013`、`P-BSL-016`、`P-ERR-004`、`P-ERR-011`、`P-ERR-015`——核对与 TUI 完全一致的指标值、健康无容量 `KV CACHE / %` 刷新 `—` 且曲线不断开、正容量百分比换算与 `title` 精确值、`STALE` 冻结与 60 秒延迟过期及恢复新曲线段。
-
---------------------------------------------------------------------------------
-
-*Drafted with EGM*
+**整页视觉对照。** R4 页面可绘制后，在本地 Ubuntu/WSL 以 `pytest --basetemp=<新临时目录> tests/browser/dashboard_browser.py -k layout` 运行两个参考视口的用例，Chromium 采用同一离线环境。分别在相应临时目录中以 file 地址打开 `page.html?visual`（桌面 1280×900、窄屏 390×844，缩放 100%）。每次打开立即送入与自动检查相同的三模型样本。只有这个离线对照入口每秒更新该样本的时间坐标，使整页在切换视口和滚动时持续可见。退出即停止。用浏览器的全页截图对照原稿 Neon Grid 第一屏，包含窄屏折叠下方的内容。核对字符／窄屏品牌、面板位置、底部服务入口、条形仪表的实际填充与空轨、第一组 TP 2 的两卡关联及可见共享组。在此样本中，GPU 50% 为 8/16 段，CPU 12.5% 为 3/20 段，RAM 25% 为 5/20 段。两种尺寸各保留一张正式画面即可。主机名称、数值、容量内条目和键位按正式语义核对。自动用例核对具名仪表、可见盒和真实百分比。

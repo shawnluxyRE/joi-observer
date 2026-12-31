@@ -13,7 +13,7 @@ from joi_observer.tui.services import VLLM_SERVICE, footer_text
 
 def test_vllm_presentation_owns_its_model_navigation_wording():
     assert (VLLM_SERVICE.service_id, VLLM_SERVICE.title, VLLM_SERVICE.navigation_label) == (
-        "vllm", "Models", "Select model",
+        "vllm", "vLLM", "Select model",
     )
 
 

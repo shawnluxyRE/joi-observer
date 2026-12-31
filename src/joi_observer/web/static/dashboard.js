@@ -925,8 +925,7 @@ class Dashboard {
     this.retryAttempt = 0;
     this.reconnecting = false;
     try { this.win.sessionStorage?.removeItem("joi-observer:boot-retry"); } catch {}
-    const instanceChanged = this.frame !== null && this.frame.instance_id !== frame.instance_id;
-    if (instanceChanged) this.histories.clear();
+    if (this.frame && this.frame.instance_id !== frame.instance_id) this.histories.clear();
     this.frame = frame;
     this.utcAt = utc;
     this.receivedAt = at;
@@ -954,7 +953,7 @@ class Dashboard {
     const error = this.byId("error");
     error.hidden = true;
     error.classList.remove("overlay");
-    this.render(false, instanceChanged);
+    this.render();
     this.startClockTimer();
   }
 
@@ -1017,10 +1016,8 @@ class Dashboard {
     button.setAttribute("aria-pressed", String(id === "twilight"));
   }
 
-  render(focusSelected = false, instanceChanged = false) {
+  render(focusSelected = false) {
     const focused = this.page.activeElement?.dataset.modelId;
-    // A restarted collector can reuse model IDs with different names, types and ports.
-    if (instanceChanged) this.tracks.model.replaceChildren();
     const {metadata} = this.frame;
     const host = this.byId("host-identity");
     host.replaceChildren(metadata.hostname, element("span", "dim", " / " + metadata.system));
@@ -1082,14 +1079,16 @@ class Dashboard {
       row.dataset.containerId = id;
       return [row];
     });
-    fitRows(track, entries);
-    this.byId("docker").querySelector("legend").textContent = "DOCKER";
+    const visible = fitRows(track, entries);
+    const legend = this.byId("docker").querySelector("legend");
+    legend.textContent = visible === entries.length ? "DOCKER" : "DOCKER / " + entries.length;
     if (!entries.length) track.append(element("span", "dim", "No containers configured"));
   }
 
   renderModels(models, focused, focusSelected) {
     const track = this.tracks.model;
-    const rail = this.byId("models");
+    const heading = this.byId("models").querySelector("h2");
+    heading.textContent = "MODELS / " + models.length;
     const candidates = this.win.matchMedia("(max-width: 600px)").matches ? models.slice(0, 3) : models;
     // A native click can span a publication. Keep the same connected button
     // and its hit-tested descendants for every model still in the visible prefix.
@@ -1106,13 +1105,12 @@ class Dashboard {
     this.visibleModels = candidates.slice(0, count).map(model => model.id);
     if (!this.visibleModels.includes(this.selected)) this.selected = this.visibleModels[0] ?? null;
     if (!models.length) track.append(element("span", "dim", "No models configured"));
-    const visible = entries.slice(0, count);
-    for (const [button] of visible) {
+    for (const [button] of entries.slice(0, count)) {
       button.setAttribute("aria-pressed", String(button.dataset.modelId === this.selected));
     }
     if (focused !== undefined || focusSelected) {
       const target = !focusSelected && this.visibleModels.includes(focused) ? focused : this.selected;
-      (visible.find(([node]) => node.dataset.modelId === target)?.[0] ?? rail).focus({preventScroll: true});
+      (entries.find(([node]) => node.dataset.modelId === target)?.[0] ?? heading).focus({preventScroll: true});
     }
   }
 

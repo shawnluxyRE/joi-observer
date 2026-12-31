@@ -342,29 +342,7 @@ def test_same_app_preserves_model_and_theme_across_sequential_runs():
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize(("height", "count", "capacity"), [(41, 3, 4), (36, 4, 3)])
-def test_model_rail_keeps_first_row_free_and_aligns_with_detail(height, count, capacity):
-    """P-UI-002 — navigate through the first item beyond the short window."""
-    items = models() + (ModelConfig("extra", ModelType.CHAT, "extra", "http://offline.invalid:8003"),)
-    items = tuple(replace(item, served_model_name=f"Service {item.id}") for item in items[:count])
-    labels = {item.name for item in items}
-    sizes = tuple(TerminalSize(120 + 2 * (i % 2), height) for i in range(count))
-    frames = run_app(configuration(items), ("down",) * (count - 1) + ("q",), sizes=sizes)
-    assert len(frames) == count
-    for selected, frame in enumerate(frames):
-        service = region(frame, "service")
-        assert service.height == height // 2 - 2 and (service.height - 2) // 4 == capacity
-        rail = [cell for cell in frame.cells if service.row < cell.row < service.row + service.height - 1
-                and service.column < cell.column < service.column + 27]
-        assert not any(cell.row == service.row + 1 or "MODELS /" in cell.text for cell in rail)
-        first = max(0, selected - capacity + 1)
-        names = [(cell.row - service.row, cell.column - service.column, cell.text)
-                 for cell in rail if cell.text in labels]
-        assert names == [(2 + 4 * i, 4, item.name) for i, item in enumerate(items[first:first + capacity])]
-        assert selected_name(frame) == items[selected].served_model_name
-
-
-def test_footer_lists_only_live_keys_and_service_entry_marks_models_current():
+def test_footer_lists_only_live_keys_and_service_entry_marks_vllm_current():
     frame = compose_frame(StateSnapshot(()), configuration(), TerminalSize(120, 41), HOST, NOW)
     footer, switch, service = (region(frame, name) for name in ("footer", "service_switch", "service"))
     footer_cells = tuple(cell for cell in frame.cells if cell.row == footer.row)
@@ -372,9 +350,8 @@ def test_footer_lists_only_live_keys_and_service_entry_marks_models_current():
         ("↑↓ Select model    t Theme    q Quit", "primary"),
     ]
     switch_cells = tuple(cell for cell in frame.cells if cell.row == switch.row)
-    assert [(cell.column, cell.text, cell.role) for cell in switch_cells] == [
-        (2, "Models", "primary"), (8, "  /  WebUI (disabled)", "muted"),
-    ]
+    assert any(cell.text == "vLLM" and cell.role == "primary" for cell in switch_cells)
+    assert any("WebUI (disabled)" in cell.text and cell.role == "muted" for cell in switch_cells)
     assert service.height + switch.height + footer.height == 41 // 2
 
 

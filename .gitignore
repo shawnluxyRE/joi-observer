@@ -7,6 +7,5 @@ dist/
 *.egg-info/
 /config.yaml
 
-# workflow evidence and archives
+# workflow evidence
 /docs/dev-workflow/**/evidence/
-docs/dev-workflow/**/archive/

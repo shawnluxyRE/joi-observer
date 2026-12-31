@@ -127,7 +127,7 @@ def snapshot(count, *, sequence=1, now=1000, state="sampled", cpu_percent=None):
     ("resize-values", 1280, 900),
     ("buffered-stream", 1280, 900),
     ("chart", 1280, 900), ("scroll-window", 1280, 900),
-    ("empty", 390, 844), ("empty", 1280, 900), ("outage", 1280, 900), ("initial-failure", 390, 844),
+    ("empty", 390, 844), ("outage", 1280, 900), ("initial-failure", 390, 844),
     ("bfcache", 1280, 900), ("hidden-fresh", 1280, 900), ("hidden-eof", 1280, 900),
     ("hidden-silent", 1280, 900),
 ])
@@ -142,8 +142,7 @@ def test_live_document(tmp_path, case, width, height):
     elif case in ("medium-width", "resize-values"):
         settings["sample"] = snapshot(count, state="medium-width")
     elif case == "layout":
-        settings.update(sample=snapshot(count, state="grouped"), larger=snapshot(count + 1, state="grouped"),
-                        two_containers=snapshot(2))
+        settings.update(sample=snapshot(count, state="grouped"), larger=snapshot(count + 1, state="grouped"))
     else:
         settings["sample"] = snapshot(count)
     if case == "chart":
@@ -164,32 +163,6 @@ def test_live_document(tmp_path, case, width, height):
         settings["heartbeat"] = json.dumps(beat) + "\n"
         settings["next"] = snapshot(count, sequence=3, now=1002, cpu_percent=17.5)
     observe_document(tmp_path, settings)
-
-
-@pytest.mark.parametrize("width,height", [(1280, 900), (390, 844)])
-@pytest.mark.parametrize("retry", [False, True], ids=["automatic", "retry"])
-def test_same_page_model_cards_follow_restarted_collector(tmp_path, width, height, retry):
-    """R5-R4-001, P-CFG-018, P-BSL-006. IDs survive a change of model, type and port."""
-    def publication(instance, models, waiting):
-        metadata = DisplayMetadata("fixture-node", "Fixture Linux", models=models)
-        metrics = (Metric("running", 1, "seq"), Metric("waiting", waiting, "seq"),
-                   Metric("total", 1 + waiting, "seq"))
-        objects = tuple(ObjectSnapshot(ObjectKey("vllm", m.id), metrics, sampled_at=1000) for m in models)
-        frame = SnapshotEnvelope(instance, "cfg-" + instance, 1, 1000, metadata, StateSnapshot(objects, 3))
-        return encode_envelope(frame)[FRAME_HEADER_BYTES:].decode() + "\n"
-
-    old = (
-        ModelDisplay("chat", ModelType.CHAT, "Flash-Next", "qwen3.8-flash-next", (), 8000, 8000),
-        ModelDisplay("search", ModelType.EMBEDDING, "Vectors", "embed"),
-        ModelDisplay("rank", ModelType.RERANKER, "Scores", "rerank", (), 8002, 8002),
-    )
-    new = (
-        ModelDisplay("chat", ModelType.CHAT, "DeepSeek-Flash", "deepseek-v4.1-flash", (), 9000, 9000),
-        ModelDisplay("search", ModelType.RERANKER, "Scores", "rerank", (), 9001, 9001),
-        ModelDisplay("rank", ModelType.EMBEDDING, "Vectors", "embed"),
-    )
-    observe_document(tmp_path, {"scene": "restart", "width": width, "height": height, "retry": retry,
-                                "sample": publication("old", old, 0), "next": publication("new", new, 3)})
 
 
 def test_reference_snapshots_through_http_to_visible_dashboard(tmp_path, monkeypatch):
@@ -303,47 +276,8 @@ def test_model_click_survives_an_update_between_press_and_release(tmp_path):
     observe_document(tmp_path, {"scene": "native-click"}, interact=click_during_update)
 
 
-async def check_rail_keyboard_focus(evaluate, key):
-    """P-UI-007, P-UI-008, P-UI-009 — trusted Tab and real resize notifications."""
-    await evaluate("document.getElementById('theme').focus()")
-    for expected in ("m0", "m1", "m2"):
-        await key("Tab", 9)
-        assert await evaluate("document.activeElement.dataset.modelId") == expected
-    await key("Tab", 9)
-    assert await evaluate("document.activeElement.getAttribute('aria-current')") == "page"
-
-    for external in (False, True):
-        await evaluate("document.getElementById('theme').focus()")
-        if not external:
-            await key("Tab", 9)
-            await key("ArrowDown", 40)
-            assert await evaluate("document.activeElement.dataset.modelId") == "m1"
-        assert await evaluate("""!!(document.querySelector('#detail svg') &&
-            document.querySelector('#gpu [data-linked="true"]'))""")
-        await evaluate("""document.querySelector('[data-list-body="model"]').style.maxHeight = '0px';
-            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))""")
-        assert await evaluate("""document.getElementById('models').textContent.trim() === '' &&
-            !document.querySelector('[data-model-id]') && !document.querySelector('#detail').childElementCount &&
-            !document.querySelector('#gpu [data-linked="true"]')""")
-        assert await evaluate("document.activeElement.id") == ("theme" if external else "models")
-        if not external:
-            assert await evaluate("""document.activeElement.tabIndex === -1 &&
-                document.activeElement.getAttribute('aria-label') === 'Choose a model' &&
-                getComputedStyle(document.activeElement).outlineStyle !== 'none'""")
-        await evaluate("""document.querySelector('[data-list-body="model"]').style.removeProperty('max-height');
-            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))""")
-        assert await evaluate("""document.querySelector('#models [aria-pressed="true"]').dataset.modelId === 'm0' &&
-            document.querySelector('#detail h2').innerText === 'Chat <live>' &&
-            document.querySelector('#gpu [data-linked="true"]').dataset.gpuId.endsWith('000000000000')""")
-
-
 def test_host_gauges_scale_and_native_arrow_focus_keeps_the_theme_color(tmp_path):
     async def inspect(command):
-        async def key(name, code):
-            for event in ("keyDown", "keyUp"):
-                await command("Input.dispatchKeyEvent", {
-                    "type": event, "key": name, "windowsVirtualKeyCode": code})
-
         async def evaluate(expression):
             result = await command("Runtime.evaluate", {
                 "expression": expression, "awaitPromise": True, "returnByValue": True})
@@ -374,8 +308,10 @@ def test_host_gauges_scale_and_native_arrow_focus_keeps_the_theme_color(tmp_path
             assert [bar["value"] for bar in host["bars"]] == [12.5, 25]
             assert all(abs(bar["width"] - host["content"] / 2) < .5 for bar in host["bars"])
 
-            if width in (1280, 390):
-                await check_rail_keyboard_focus(evaluate, key)
+        async def key(name, code):
+            for event in ("keyDown", "keyUp"):
+                await command("Input.dispatchKeyEvent", {
+                    "type": event, "key": name, "windowsVirtualKeyCode": code})
 
         await evaluate("""document.querySelector('[data-model-id="m0"]').focus()""")
         for theme in ("twilight", "hologram", "nebula", "amethyst"):

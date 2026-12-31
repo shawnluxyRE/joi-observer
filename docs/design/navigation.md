@@ -1,64 +1,44 @@
 # 模型导航与服务入口设计
 
-*   **Author:** shawnluxyRE
-*   **Status:** Draft
-*   **Date:** 2026-12-30
+- 关联需求：dev-0 / REQ-005、REQ-006，`requirements.md` v1.20，AC-501～504；依赖 REQ-001、REQ-002、REQ-004。
+- 关联需求补充：dev-1 / REQ-001，AC-105/106/107/108/114。
+- 修订：v2.2，2026-11-16；在图前集中说明导航类、对象别名及纯函数角色。
+- 整体设计：[组件边界与依赖](architecture.md)。
+- 代码：`src/joi_observer/tui/navigation.py`、`tui/services.py`；复用 `tui/app.py`、`tui/layout.py`、`tui/vllm.py`、`tui/widgets.py`。
+- 关联模块：[应用外壳](application-shell.md)、[硬件](hardware.md)、[vLLM](vllm.md)、[配置](configuration.md)、[Monitor / State](monitor-state.md)。
+- 当前阶段：REQ-005 已实现并合并，REQ-006 默认主题、HTML 布局和会话接线是既有基线。REQ-005 R2 交接历史路径为 `docs/dev-workflow/dev-0/REQ-005/handoff-r2.md`，REQ-006 阶段交接同属 dev-0；当前工作区未包含这些历史文件，不作为本轮验证证据。
 
---------------------------------------------------------------------------------
+## 职责与已有基础
 
-## Overview
+导航只维护当前 TUI 应用实例的模型选择和主题标识，不参与采集、历史计算、健康判断或 GPU 发现。数据流为 `Collector → Monitor → MonitorState → 本机只读 IPC → TUI 缓存 → 视图`；所有模型无论是否可见或选中均由常驻服务内同一个 Monitor 持续采集。控制器不接收 Monitor、State、SnapshotReader、终端或传输端口。
 
-本模块（`src/joi_observer/tui/navigation.py`、`src/joi_observer/tui/services.py`，配合 `src/joi_observer/tui/app.py` 与 `src/joi_observer/tui/layout.py` 接线）维护宿主机每个 TUI 客户端会话独立的模型选择状态、主题切换状态、下半屏服务面板标题、底部服务入口行及页脚键位文案。导航控制器纯内存运行，不执行 I/O，不接触采集器、监控配置或 `MonitorState` 写接口（参看[整体设计](./architecture.md)）。
+dev-1 的元数据输入迁移为 R2 目标，现有会话控制逻辑保留供 R4 复用；以下 dev-0 已实现说明及历史验收不代表 IPC 已接通。
 
-- **现状基线（保留有效契约）**：已实现 `SessionViewActions` 对 `DisplayMetadata.models`（及测试兼容 `ModelConfig`）的有界不循环 `up`/`down` 模型切换、`t` 双主题（`hologram`/`moonlight`）切换、其余按键无动作保护、`ObserverApp` 每帧单次读取 `ViewSelection` 同步驱动模型详情与 GPU 关联高亮、以及通过单一静态描述 `ServicePresentation` 统一驱动下半屏边框标题、底部 `service_switch` 当前项与 `footer_text` 页脚。
-- **拟议变更（`dev1-basalt / REQ-001`）**：将 `src/joi_observer/tui/services.py` 中当前服务静态呈现常量 `VLLM_SERVICE` 的 `title` 由 `"vLLM"` 更新为通用命名 `"Models"`（保留常量符号名与内部 `service_id = "vllm"`、`navigation_label = "Select model"` 不变），使 TUI 下半屏面板顶部边框标题与底部服务入口当前激活项同步更新为 `Models`（底部呈现 `Models  /  WebUI (disabled)`，页脚保持 `↑↓ Select model    t Theme    q Quit`），并同步更新 `README.md` 中的模型导航与服务入口说明。
+当前基线是已合并 REQ-005 的 `0a42646`。以下能力已经存在，REQ-006 复用其公开行为：
 
-## The Problem
+| 已有能力 | 所在入口 | 本轮使用方式 |
+| --- | --- | --- |
+| 不可变选择值、纯布局与半页分区 | `ViewSelection`、`compose_frame` | 每帧将同一个选择值传给模型和 GPU 绘制 |
+| 键名归一、全局退出、异步读键与缩放 | `CursesTerminal`、`ObserverApp` | 不重写输入解析器和生命周期 |
+| 分类型详情、历史、空态、随选择可见的模型列表 | `vllm_cells` | 不增加第二套滚动状态或指标适配 |
+| 显式 GPU 关联映射与稳定硬件槽位 | `linked_gpu_ids`、`hardware_cells` | 选择只改变语义高亮，不改变设备集合 |
+| 可注入的会话操作协议 | `ViewActions` | 沿用具体的 `SessionViewActions` |
 
-宿主机现已同时部署 Basalt 对话模型与 vLLM 向量/重排模型，模型列表与详情统一承载多引擎推理服务。既有 `tui/services.py` 将 `VLLM_SERVICE.title` 硬编码为 `"vLLM"`，导致 `compose_frame` 在监控 Basalt 模型时仍将下半屏面板顶部边框标题绘制为 ` vLLM `、将底部 `service_switch` 行绘制为 `vLLM  /  WebUI (disabled)`，`README.md` 亦将底部入口描述为 `vLLM`，产生界面命名与实际多引擎监控对象不一致的问题。
+当前 `ObserverApp` 已在未注入 actions 时创建 SessionViewActions；方向键、默认接线、服务样式和页脚均已完成。REQ-006 同步默认主题、整帧配色、稳定历史和HTML对应的窄模型栏/双统计/四指标布局；这些显示变化不修改 MonitorState。
 
-由于 `compose_frame` 已通过单一数据源 `services.VLLM_SERVICE` 同时渲染 `Region("service")` 边框标题与 `Region("service_switch")` 当前服务标签，只需在 `tui/services.py` 将 `VLLM_SERVICE.title` 更新为 `"Models"` 并同步文档与测试断言，即可在不改动任何区域坐标、按键语义、会话隔离或内部 `ObjectKey("vllm", ...)` 协议标识的前提下完成通用化命名。
-
-## Goals
-
-*   **TUI 面板标题与底部服务入口通用命名（`AC-006`）**：TUI 下半屏 `Region("service")` 顶部边框标题显示 ` Models `（`secondary` 角色），底部 `Region("service_switch")` 行显示 `Models  /  WebUI (disabled)`（`Models` 为 `primary`，`"  /  WebUI (disabled)"` 为 `muted`），整个 TUI 画面不再出现 `vLLM` 字样。
-*   **键位、页脚与会话导航零回归（`AC-006`）**：页脚精确保持 `↑↓ Select model    t Theme    q Quit`（`primary`）；`up`/`down`、`t`、`q` 及 `left`/`right`/`enter`/`p`/`tab` 无动作语义、空模型/单模型/溢出窗口选择、多客户端会话隔离与采样隔离全部保持不变；上半屏 `Docker` 面板既有无后缀标题保持 `Docker` 不变。
-*   **内部标识兼容与文档同步（`AC-006`）**：保留 `VLLM_SERVICE` 导出名与 `service_id="vllm"` 内部稳定标识，不引入伪造的服务切换状态机；同步更新 `README.md`“模型导航与键位”章节表述。
-
-## Non-Goals
-
-*   不启用底部 `WebUI (disabled)` 入口，不新增 `left`/`right` 或 `Tab` 服务切换逻辑与焦点状态机。
-*   不在 TUI 服务标题、服务入口或模型条目中展示底层引擎名称（`vllm` 或 `basalt`）。
-*   不更改内部 `ServicePresentation.service_id`（保持 `"vllm"`）、`ObjectKey("vllm", model.id)` 或 `error.log` 中的 `collector: "vllm"`。
-
-## Open Questions
-
-*   无未决问题（TUI 通用命名文案、禁用入口保留及页脚键位契约均已在[需求说明](../dev-workflow/dev1-basalt/concepts_brief.md)与[验证路径](../dev-workflow/dev1-basalt/REQ-001/feature-map/dashboard-naming-and-docs.md)中确认）。
-
-## Critical User Journeys (CUJs)
-
-### CUJ 1: 混合引擎配置下查看 TUI 模型面板标题、底部服务入口与切换模型
-
-*   **Given**: 宿主机采集服务运行混合 Basalt `chat` 与 vLLM `embedding`/`reranker` 三模型配置（或 `models: []` 空配置），终端用户在交互终端启动 `joi-observer`。
-*   **When**: 用户在 Hologram 与 Moonlight 双主题间按 `t` 切换、按 `↑`/`↓` 选择不同模型，并尝试按 `←`/`→`/`Enter`/`p`/`Tab`。
-*   **Then**: 下半屏面板顶部边框标题始终显示 `Models`，底部切换行始终显示 `Models  /  WebUI (disabled)`，页脚显示 `↑↓ Select model    t Theme    q Quit`，画面无 `vLLM` 字样且不暴露引擎标识；上半屏 `Docker` 标题仍为 `Docker`；无动作键不改变选择或触发采样（对应 `P-UI-001`、`P-UI-003`、`P-BSL-018`）。
-
-## Technical Plan (Architecture)
-
-### 类与对象简介
+## 类与对象简介
 
 | 图中名称 | 简介 |
 | --- | --- |
-| `ViewActions` | 会话操作协议接口，向 `ObserverApp` 提供当前 `ViewSelection` 只读查询与归一化按键分派入口。 |
-| `SessionViewActions`（对象别名 `Actions`） | 本地模型导航控制器实现类，仅在当前客户端进程内存中维护有序模型选择与主题标识。 |
-| `ModelDisplay` | 服务端投影的脱敏模型展示元数据类，提供稳定 `id`、展示 `name`、已回退 `served_model_name` 与 `gpu_ids`。 |
-| `ViewSelection` | 不可变会话选择值类，封装同一帧共享的 `model_id` 与 `theme`。 |
-| `ServicePresentation` | 不可变服务静态呈现描述类，统一持有 `service_id`、面板及服务栏共用的 `title` 与页脚 `navigation_label`。 |
-| `ObserverApp`（对象别名 `App`） | TUI 会话主循环类，负责读取终端按键、更新本地 `ViewActions` 并按 60 FPS 节拍驱动整帧渲染。 |
-| `TerminalPort`（对象别名 `Terminal`） | 终端抽象协议接口，封装进入备用屏、异步读键、整帧绘制与终端恢复。 |
-| `compose_frame`（函数角色别名 `Layout`） | 整页纯布局函数，读取 `services.VLLM_SERVICE` 绘制 `Models` 边框标题、底部服务入口行与页脚，并委托硬件与模型子视图。 |
+| `ViewActions` | 会话操作协议，为应用提供当前选择的只读查询和已归一化按键处理入口。 |
+| `SessionViewActions`（对象别名 `Actions`） | 本地导航控制器类，仅维护当前会话的模型选择和主题标识。 |
+| `ModelDisplay` | 模型展示元数据值对象，提供稳定 id、显示名称及 GPU 关联字段。 |
+| `ViewSelection` | 不可变选择值对象，将同一次读取的模型 id 与主题一起传给各视图。 |
+| `ObserverApp`（对象别名 `App`） | TUI 应用类，负责分派按键并在同一帧中传递一致的选择值。 |
+| `TerminalPort`（对象别名 `Terminal`） | 终端操作协议，为应用提供异步读键和整帧绘制边界。 |
+| `compose_frame`（函数角色别名 `Layout`） | 现有布局纯函数，使用快照、展示元数据及选择值生成完整 Frame。 |
 
-### 简化类图
+## 简化类图
 
 ```mermaid
 classDiagram
@@ -72,31 +52,24 @@ classDiagram
         +on_key(key)
     }
     class ModelDisplay {
-        +id: str
-        +name: str
-        +served_model_name: str
-        +gpu_ids: tuple
+        +id str
+        +name str
+        +gpu_ids tuple
     }
     class ViewSelection {
-        +model_id: str [0..1]
-        +theme: str
-    }
-    class ServicePresentation {
-        +service_id: str
-        +title: str
-        +navigation_label: str
+        +model_id str
+        +theme str
     }
     class ObserverApp {
         +run()
     }
-
     SessionViewActions ..|> ViewActions
     SessionViewActions --> ModelDisplay
     SessionViewActions --> ViewSelection
     ObserverApp --> ViewActions
 ```
 
-### 关键交互时序图
+## 关键交互时序图
 
 ```mermaid
 sequenceDiagram
@@ -104,120 +77,119 @@ sequenceDiagram
     participant App as ObserverApp
     participant Actions as SessionViewActions
     participant Layout as compose_frame
-
     App->>Terminal: read_key(timeout)
-    Terminal-->>App: up / down / t（或其他按键）
+    Terminal-->>App: down 或 t
     App->>Actions: on_key(key)
-    Actions->>Actions: 按配置顺序更新不可变 ViewSelection（无动作键忽略）
+    Actions->>Actions: 按配置 id 更新本会话不可变选择
+    Note over App,Actions: q 与 interrupt 由 App 处理，不进入导航逻辑
     App->>Actions: selection()
-    Actions-->>App: ViewSelection(model_id, theme)
-    App->>Layout: compose_frame(snapshot, metadata, size, host, now, view=selection)
-    Note over Layout: 读取 VLLM_SERVICE(title="Models") 绘制面板标题、Models / WebUI (disabled) 与页脚
+    Actions-->>App: 同一 ViewSelection
+    App->>Layout: compose_frame(snapshot, metadata, view)
+    Note over Layout: 模型详情与 GPU 关联消费同一 view
     Layout-->>App: Frame
     App->>Terminal: render(frame)
 ```
 
-### 1. 选择、键盘与默认接线契约（保留现状）
+服务描述及页脚组合规则见[服务入口与键位呈现](#服务入口与键位呈现)；主题状态由 `ViewSelection.theme` 承载，配色定义见[主题设计](theme.md)。
 
-`SessionViewActions` 与 `ObserverApp` 的全部既有会话导航契约保持不变：
+`SessionViewActions` 接受顺序固定、id 唯一的展示模型元组，生产输入为 `DisplayMetadata.models: tuple[ModelDisplay, ...]`；已有 ModelConfig 测试值可经明确的接口迁移继续复用。控制器只依赖 id、type、name、gpu_ids 等展示字段，不接收 URL 或采集配置。同名、同类型但 id 不同的项仍可分别选择；协议负责接收边界校验，导航不探测端点。
 
-- **初始化与兼容输入**：非空模型元组初始选中第 `0` 项 `models[0].id`，空元组初始 `model_id=None`；初始主题取 `theme.DEFAULT_THEME`（`"hologram"`）。生产路径由 `ObserverApp.__init__` 在 `actions is None` 时传入 `metadata.models` 构造（显式注入的 `actions` 即使布尔求值为 `False` 亦原样保留并调用）。
-- **归一化按键表**：
-  - `"up"` / `"down"`：按配置顺序前移或后移一项，在首项/末项处停留不循环，保持当前 `theme`；空列表或单模型时安全无副作用。
-  - `"t"`：在 `"hologram"` 与 `"moonlight"` 之间切换，保持当前 `model_id`；在空列表、小窗口（`too_small=True`）及对象 `STALE` 时均有效。
-  - `"left"`、`"right"`、`"enter"`、`"p"`、`"tab"` 及其他未声明键：控制器无动作，不切换服务、不暂停、不重排模型或触发任何采集请求。
-  - `"q"` 与 `"interrupt"`：由 `ObserverApp` 处理本客户端会话退出与终端恢复，不停止宿主机采集服务；直接传入 `SessionViewActions.on_key` 时无动作。
-- **跨帧与多客户端稳定性**：模型未采样、`STALE`、恢复或因终端高度缩小滚出可见窗口时，`SessionViewActions` 不自动篡改已选 `model_id`，可见连续窗口由纯函数 `vllm_cells` 按 `max(0, selected - capacity + 1)` 无状态计算（见[多引擎模型呈现设计](./vllm.md#vllm-layout)）。各 TUI 进程各自持有内存控制器，互不干扰且不向服务端上行发送任何字节。
+`selection() -> ViewSelection` 只读，`on_key(key: str) -> None` 仅更新会话。实现持有私有配置序号、模型序列和冻结选择值，不公开游标、滚动偏移或可变容器。没有修改配置集合、选择服务、持久化偏好和按健康自动选项的接口。
 
-<a id="服务入口与键位呈现"></a>
+## 选择与键盘契约
 
-### 2. 服务入口与键位呈现（`REQ-001` 更新 `title` 为 `"Models"`）
+本节的键位与选择范围适用于 TUI。浏览器以每个文档为会话边界，鼠标或键盘只选择当前可见前缀内的模型，缩放后的选择与焦点规则见 [Neon Grid 页面](web-dashboard.md)。
 
-服务窗口、服务切换行与页脚的区域划分继续遵循[应用外壳设计](./application-shell.md#可验证的字符容量)：`Region("service")` 位于 `row = upper_rows`、`height = lower_rows - 2`；`Region("service_switch")` 位于 `row = H - 2`、`height = 1`；`Region("footer")` 位于 `row = H - 1`、`height = 1`。
+非空配置初始选择第一项，空配置返回 `model_id=None`；新实例的主题取[主题模块的单一默认元数据](theme.md)。非空配置的控制器始终输出合法 id，不向视图输出未知 id。连续读取的值相等，后续操作不能改变已返回的冻结值；不同控制器实例互不影响。
 
-`src/joi_observer/tui/services.py` 维持冻结数据类 `ServicePresentation(service_id: str, title: str, navigation_label: str)` 与纯函数 `footer_text(service: ServicePresentation) -> str`，将当前启用服务的静态常量更新为：
+| 归一化输入 | 会话行为 | 应用处理 |
+| --- | --- | --- |
+| `up` / `down` | 按配置顺序前/后一项；在首/尾停留，不循环；保持主题 | 分派至控制器 |
+| `t` | 在[主题模块](theme.md)定义的两个主题之间切换，保留模型 | 全局有效，空列表、小窗口、失败时也可操作 |
+| `left` / `right` | 无动作 | 不离开 vLLM，不改变模型或硬件，不发起新来源 |
+| `enter` / `p` / `tab` / 其他键 | 无动作 | 不开详情、不暂停、不转移面板焦点 |
+| `q` | 控制器直接收到时无动作 | 退出本 TUI 会话并关闭连接，不停止常驻采集 |
+| `interrupt` | 控制器直接收到时无动作 | 应用沿用中断和终端恢复路径 |
 
-```python
-VLLM_SERVICE = ServicePresentation("vllm", "Models", "Select model")
-```
+控制器只识别表中的小写规范键名，不自行解码原始转义序列，也不将 `T`、`Down` 等作为别名。终端已有 CSI、SS3 和 terminfo 方向键支持；残缺输入的有界处理与取消预算不变。
 
-- **单一描述三处绑定（`compose_frame` 既有接线保持不变）**：
-  1. **下半屏面板顶部边框标题**：`compose_frame` 读取 `current_service = services.VLLM_SERVICE`，调用 `border(by_region["service"], current_service.title, "secondary")`，在 `service.row`、`service.column + 2` 处以 `secondary` 角色绘制 `" Models "`（与上半屏 `" Host Resources "`、`" Storage "`、`" Docker "` 角色及内缩完全一致，无数量后缀）。
-  2. **底部服务入口行（`service_switch`）**：在 `switch.row` 第 `2` 列以 `primary` 角色绘制 `current_service.title`（`"Models"`，占列 `[2, 8)`），紧随第 `2 + display_width(current_service.title)`（即第 `8` 列）以 `muted` 角色绘制 `"  /  WebUI (disabled)"`，整行可见文本精确为 `Models  /  WebUI (disabled)`。
-  3. **底部键位页脚（`footer`）**：调用 `services.footer_text(current_service)` 组合 `"↑↓ {service.navigation_label}    t Theme    q Quit"`，在 `footer.row` 第 `0` 列以 `primary` 角色绘制 `↑↓ Select model    t Theme    q Quit`（四空格分隔固定不变）。
-- **空模型与测试注入保持**：当 `config.models` 为空时，下半屏标题与底部服务入口仍使用 `VLLM_SERVICE` 显示 `Models` 与 `Models  /  WebUI (disabled)`；`tests/test_service_footer.py` 通过 `monkeypatch.setattr("joi_observer.tui.services.VLLM_SERVICE", ...)` 替换自定义 `title` 与 `navigation_label` 验证动态绑定的机制完全保留。
-- **`README.md` 同步**：将 `README.md` 末尾“模型导航与键位”章节中原 `底部显示 vLLM 和 WebUI (disabled)` 更新为通用 `Models` 面板标题与底部 `Models` / `WebUI (disabled)` 服务入口表述，保持键位说明与无动作键说明不变。
+零模型时所有方向键安全、主题可切换；单模型时上下始终停留。选中项首次未采集、STALE、恢复或暂时不在快照中时保持 id；这些状态只影响已有视图的指标和状态槽。模型列表来自当前连接的完整展示元数据，不从成功采样对象反推。不热加载配置，不增加运行时删除模型的迁移规则；服务重启使旧会话退出，用户新建会话后按新元数据重新初始化。
 
-## Alternatives Considered
+控制器只管理主题标识；终端配色、能力降级和颜色验收归[主题模块](theme.md)，不能仅由标识切换推定终端外观已验证。
 
-### Alternative A: 将常量 `VLLM_SERVICE` 重命名为 `MODELS_SERVICE` 并删除原符号，同时将 `service_id` 改为 `"models"`
+## 默认接线与刷新
 
-*   **Pros**: 代码内部标识符与界面展示词 `"Models"` 字面一致。
-*   **Cons**: `VLLM_SERVICE` 属于既有导航/页脚契约测试（`tests/test_service_footer.py`）直接导入并 `monkeypatch` 的公开符号，删除原名会造成非必要的测试接口破坏；同时内部快照与日志命名空间按《共同约束》统一保留 `"vllm"`。
-*   **Reason for Rejection**: 作者拒绝：保留 `VLLM_SERVICE` 符号与内部 `service_id = "vllm"`，仅将用户可见展示字段 `title` 更新为 `"Models"`，最小化改动面并保持测试桩与内部命名空间一致。
+`ObserverApp.__init__` 继续以 `actions is None` 判断默认路径，从同一连接已确认的 `metadata.models` 创建一个 SessionViewActions；显式注入的 actions 原样保留，包括真假值为 false 的对象。控制器在构造时只做内存初始化，不读快照、不进入终端。选择放在应用内，正式 CLI 和直接实例化应用遵循相同默认行为。
 
-### Alternative B: 仅修改下半屏边框标题为 `Models`，保留底部服务入口为 `vLLM  /  WebUI (disabled)`
+运行期读取选择和分派按键同样不能通过 `if actions` 跳过 falsey 实例；构造完成后默认或注入的控制器均应正常参与。对应 truthy/falsey 两种注入均有黑盒断言。
 
-*   **Pros**: 仅改动面板边框文案。
-*   **Cons**: 底部当前激活服务项在监控 Basalt 对话模型时仍显示 `vLLM`，不仅名实不符，还会打破 `compose_frame` 以同一 `ServicePresentation.title` 驱动当前服务面板标题与服务切换项的单一真值契约。
-*   **Reason for Rejection**: 作者拒绝：遵循 `REQ-001` 与 `AC-006`，通过 `VLLM_SERVICE.title = "Models"` 一次性同步面板标题与底部服务入口。
+TUI 运行期收到第一帧后创建 ObserverApp，使用其默认控制器，不在 IPC 客户端或服务端创建第二份选择状态。多个 TUI 会话各有独立控制器；某个会话的主题、选择、尺寸不发送到服务端。单个应用实例重复顺序运行保留其选择；只有新建实例才重置，重复并发运行仍按既有契约拒绝。传输已失败的会话不能靠再次 run 恢复，必须重新执行用户命令建立新客户端。
 
---------------------------------------------------------------------------------
+每次绘制读取一次 `selection()`，将同一值传给整帧的模型详情和 GPU 高亮。按键本身不增加采样或额外普通帧；首次绘制、帧截止点、输入公平性及resize重绘时机统一见[应用外壳](application-shell.md#帧截止点与终端写入)。
 
-## Non-Functional Requirements
+刷新、主题、采集失败与 resize 不重建控制器。不足基础尺寸时仍处理方向键和 t，恢复足够尺寸后显示最新选择；小窗口呈现由[应用外壳](application-shell.md#可验证的字符容量)负责。导航不增删或重排GPU槽位。
 
-*   **Zero I/O & Sampling Isolation（零 I/O 与采样隔离）**：`tui/services.py` 与 `tui/navigation.py` 维持纯内存静态常量与纯函数/纯会话状态，标题更名不引入任何配置读取或采样交互。
-*   **Layout Invariance（区域几何不变）**：`"Models"`（显示宽度 `6`）较 `"vLLM"`（显示宽度 `4`）增加 2 列，远小于最低 120 列终端宽度下 `service` 边框标题可用宽度（`116` 列）与 `service_switch` 行可用宽度（`118` 列），不改变任何 `Region` 行高或最低终端尺寸 `required_size`。
+## 列表、详情与 GPU 关联
 
-### Additional Resources
+控制器仅提供当前模型id，纯视图负责按选择计算可见窗口，控制器不保存第二份滚动状态。模型行位、容量公式、状态槽和可见窗口边界统一见[vLLM固定槽位](vllm.md#vllm-layout)。
 
-*   [整体设计](./architecture.md)
-*   [应用外壳设计](./application-shell.md)
-*   [主题与终端配色设计](./theme.md)
-*   [多引擎模型采集与呈现设计](./vllm.md)
-*   [Neon Grid 浏览器看板设计](./web-dashboard.md)
-*   [dev1-basalt 需求说明](../dev-workflow/dev1-basalt/concepts_brief.md)
-*   [Basalt 指标与 KV 验证路径](../dev-workflow/dev1-basalt/REQ-001/feature-map/basalt-metrics-and-kv.md)
-*   [看板通用命名与文档验证路径](../dev-workflow/dev1-basalt/REQ-001/feature-map/dashboard-naming-and-docs.md)
-*   [存量代码基线摘录](../dev-workflow/dev1-basalt/REQ-001/archive/R3/codebase-baseline.md)
+右侧详情、单位、历史取 `ObjectKey("vllm", model.id)`。Chat 的 DECODE/PREFILL、TTFT、KV Cache 和 pooling 的 RATE/Avg latency 继续使用 [vLLM 契约](vllm.md)，不复制计算逻辑。切走再切回不清空历史，不把旧样本当新样本，不替换选中故障模型。
 
---------------------------------------------------------------------------------
+列表显示元数据的 `name`，详情标题显示已在服务端完成缺省回退的 `served_model_name`。名称差异或重复不改变选择键；长名称继续按各自槽宽裁切。详情不能用最近成功样本的 model_name 覆盖元数据名称。
 
-## Detailed Implementation Plan
+GPU关联读取同一选择对应的 `gpu_ids`；UUID/index匹配、过期和未知映射、服务失败下的关联语义统一见[硬件模型关联](hardware.md#硬件显示与模型关联)。导航不复制映射算法。
 
-### Target Files to Create/Modify
+默认控制器不产生未知id；显式注入外部选择时，各视图沿用上述模块定义的兼容规则，不由导航统一或扩大容错行为。
 
-#### 1. `src/joi_observer/tui/services.py` ([Modify])
+## 服务入口与键位呈现
 
-*   **Type / Scope**: TUI 服务静态呈现元数据模块
-*   **Proposed Changes**:
-    *   将第 `20` 行 `VLLM_SERVICE = ServicePresentation("vllm", "vLLM", "Select model")` 更新为 `VLLM_SERVICE = ServicePresentation("vllm", "Models", "Select model")`，同步更新 `footer_text` 注释说明。
+服务窗口、服务入口行与页脚的 Region 和全页预算统一见[应用外壳](application-shell.md#可验证的字符容量)。
 
-#### 2. `src/joi_observer/tui/layout.py`、`src/joi_observer/tui/app.py`、`src/joi_observer/tui/navigation.py` ([Modify])
+正常帧在 `service_switch` 同一行保留可见文字 `vLLM  /  WebUI (disabled)`，区分当前服务、分隔符与禁用入口，颜色见[主题设计](theme.md)。不引入可变 service_id、焦点状态、WebUI 页面或鼠标流程。
 
-*   **Type / Scope**: TUI 布局与会话导航函数/方法文档字符串同步
-*   **Proposed Changes**:
-    *   `compose_frame` 执行体无需改动（已动态引用 `services.VLLM_SERVICE.title` 绘制边框标题与 `service_switch` 行）；同步将 `layout.compose_frame`、`app.ViewActions.on_key` 与 `navigation.SessionViewActions.on_key` 函数/方法 docstring 中关于当前激活服务显示文字 `"vLLM"` 的描述更新为 `"Models"`。
+当前 vLLM 页脚精确为 `↑↓ Select model    t Theme    q Quit`。其中 **Select model 由 vLLM 服务提供**，不是所有服务的固定文案；`↑↓`、四空格间距、`t Theme` 和 `q Quit` 保持全局固定。不声称左右可切换，不显示 Details/Pause/Tab 操作；颜色见[主题设计](theme.md)。
 
-#### 3. `README.md` ([Modify])
+`tui/services.py` 定义不可变 `ServicePresentation(service_id, title, navigation_label)`；当前唯一启用描述是 `VLLM_SERVICE = ("vllm", "vLLM", "Select model")`。这只是静态呈现元数据，不增加服务状态机、配置字段或启用 WebUI。描述由服务定义提供，不从模型数量、模型类型、快照内容或当前文案反推服务身份；空模型时仍使用 vLLM 的提示。
 
-*   **Type / Scope**: 用户文档（“模型导航与键位”章节，与[配置模块设计](./configuration.md)协同修改同一文件）
-*   **Proposed Changes**:
-    *   将“模型导航与键位”章节中 ``底部显示 `vLLM` 和 `WebUI (disabled)`，暂不切换服务；`←→`、`Enter`、`p`、`Tab` 无操作。`` 更新为 ``下半屏模型面板标题与底部当前服务入口显示 `Models`（旁列 `WebUI (disabled)`），暂不切换服务；`←→`、`Enter`、`p`、`Tab` 无操作。``
+当前 `compose_frame` 内取得一次 `services.VLLM_SERVICE`，用其 title 绘制服务标题和当前服务项，并将**同一描述**交给 `footer_text(service)`。该纯函数只组合 `↑↓ {navigation_label}    t Theme    q Quit`。以后支持其它服务切换时，切换的是当前描述，页脚同步使用对应 navigation_label；本轮不定义未来服务的具体文案或按键行为。`ViewSelection`、`ViewActions` 和模型导航签名不变。
 
-#### 4. `tests/test_service_footer.py`、`tests/test_html_shell_layout.py`、`tests/test_theme_view.py`、`tests/test_navigation_app.py`、`tests/test_navigation_pty.py` ([Modify])
+REQ-005 已完成元数据、footer_text 及 compose_frame 接线。测试可替换当前服务的静态导航文字输入来验证绑定，不模拟页脚输出，不据此宣称服务切换已实现。
 
-*   **Type / Scope**: TUI 服务标题、底部切换栏与真实 PTY 交互测试
-*   **Proposed Changes**:
-    *   按已确认的 `REQ-001` 命名变更，将上述测试中期待默认服务标题 `"vLLM"` / `" vLLM "` 及切换栏 `"vLLM"` 的断言更新为 `"Models"` / `" Models "`（同时补充断言画面不出现 `"vLLM"` 字样），保留全部键位、颜色角色、自定义 `ServicePresentation` 注入、采样隔离与 PTY 终端恢复断言不变。
+## 接口与验证依据
 
-### Verification Plan
+| 公开入口 | 黑盒测试 / 复用 | 验收依据 |
+| --- | --- | --- |
+| `SessionViewActions` | `tests/test_navigation.py`：默认、顺序、边界、0/1模型、同名身份、主题、无动作键、值不可变、实例隔离 | AC-501～503、共同只读约束 |
+| 控制器 → 真实纯视图 | 同文件：类型/单位/历史/GPU 联动、长列表与尺寸变化、输入快照保持 | AC-501、502；复用 AC-205/206、401/406/409 |
+| 默认 `ObserverApp` / 注入操作 | `tests/test_navigation_app.py`：真实应用循环、同实例再次运行/新实例重置、每帧一次选择读取、刷新/失败/缩放保留、全局操作、禁用入口和页脚 | AC-501～504 |
+| `ServicePresentation` / `footer_text` / `compose_frame` | `tests/test_service_footer.py`：冻结描述、vLLM归属、标题/当前入口/导航文案共用描述、全局文字保持、实际Frame接线 | AC-504；用户本轮补充 |
+| 控制器与采样隔离 | `tests/test_navigation_app.py`：真实 Monitor/State/VllmCollector 与离线 HTTP 字节端口；按键本身不额外采样，应用运行中 Enter/p 后全部模型仍按调度更新 | AC-501、503、504；共同采样约束 |
+| 真实按键 → 默认应用 → Frame | `tests/test_navigation_pty.py`：本地 PTY、curses、箭头/主题/忽略键、q 与终端恢复 | AC-501、503、504 |
+| 既有终端适配器 / 固定布局 / 映射边界 | `test_terminal_pty.py`、`test_tui.py`、`test_shell_edges.py`、`test_hardware_view*.py`、`test_vllm_view.py` | 不重复实现已覆盖的解析器、映射和布局算法 |
 
-在本地 Ubuntu 或本机 WSL Ubuntu 离线环境下验证以下 R2 验证路径与关键契约点：
+测试只隔离外部终端、时钟、只读样本或 HTTP 字节来源，不替换控制器的预期结果或 Frame 生成。默认应用测试不手工注入一个假控制器来掩盖接线缺失。PTY 子进程也封锁网络；不运行任何采证脚本，不连接部署服务。
 
-*   **TUI 通用命名、双主题、无动作键保持与采样隔离**：覆盖 `P-UI-001`、`P-UI-003`、`P-BSL-018`（与[多引擎模型采集与呈现设计](./vllm.md)联合验证）——在真实离线快照与本地 PTY 下核对 Hologram / Moonlight 双主题中下半屏面板顶部标题为 `Models`、底部切换行为 `Models  /  WebUI (disabled)`、页脚为 `↑↓ Select model    t Theme    q Quit`、画面零 `vLLM` 字样、上半屏 `Docker` 标题无数量后缀、空配置仍呈现上述标题与 `No models configured`、`←`/`→`/`Enter`/`p`/`Tab` 无动作，且多客户端会话切换模型与主题不触发任何额外模型采样请求。
-*   **文档同步核对**：覆盖 `P-UI-012`——核对 `README.md` 已同步模型导航与通用 `Models` 面板/服务入口命名，未误宣称启用 `WebUI` 切换。
+导航贯穿视图的测试以[vLLM呈现契约](vllm.md#vllm-view)为准，排除外边框后分别核对标签、数值及位置，不在导航文档维护第二套格式期待。
 
---------------------------------------------------------------------------------
+dev-1 新增 `tests/test_client_session.py` 验证两个客户端独立主题及关闭，`tests/test_display_metadata_view.py` 验证元数据中的同名不同 id、列表/详情名称和真实 Frame。已有 AppConfig 输入用例继续保留兼容；纯导航模型字段迁移不能删掉顺序、身份或隐藏项覆盖。
 
-*Drafted with EGM*
+在本地 Ubuntu/WSL 运行 `python -m pytest -q tests/test_navigation.py tests/test_navigation_app.py tests/test_navigation_pty.py tests/test_service_footer.py --tb=short`，并在实现后运行既有全量回归。断言期待真实业务行为，不以 skip/xfail 隐藏业务未实现，也不把 NotImplementedError 当通过；PTY 仅沿用非 POSIX 环境保护，本地 Ubuntu 必须实际执行。REQ-005 的骨架和 falsey 注入问题已解决；REQ-006 默认主题及终端接线尚未完成的失败独立记录，导入错误、环境问题或其他业务回归不得归为预期业务失败。
+
+R4 完成迁移后应在本地 Ubuntu/WSL 重跑全部适用用例，验证真实 CLI 的箭头导航、正常/过小/恢复尺寸、q 和终端恢复，并补充多客户端选择隔离及只关闭本会话的断言。使用当前源码及离线外部端口；不生成或重建离线安装包，不使用旧 GUI/回放作为本轮证据，不连接服务器。纯帧测试不能替代真实终端与双主题视觉验证。
+
+## 设计决定
+
+- 新增一个控制器，复用现有两个方法和冻结选择值；不增设展示状态库或更改 MonitorState。
+- 默认接线放在 ObserverApp，保证直接构造与 CLI 一致；保留显式依赖注入。
+- 沿用无状态可见窗口，避免选择与 resize 各维护一份滚动偏移。
+- 本需求只定义服务入口的当前/禁用状态，不为未来 WebUI 预造切换状态机。
+- 上下箭头后的文字属于当前服务描述；vLLM 是 Select model，全局主题/退出文字不变。静态描述与服务启用、可切换状态分开。
+- 默认主题的测试期待跟随[主题模块](theme.md)的单一默认元数据，显式注入主题不变。历史阶段结果保留原时点事实。
+
+`test_navigation_app.py`的突发输入按[应用外壳帧调度](application-shell.md#帧截止点与终端写入)校验，历史呈现沿用[vLLM历史契约](vllm.md#vllm-history)；应用尺度生命周期由`test_history_app.py`覆盖。输入、采样隔离与显式ViewActions注入继续保留，历史执行记录不改写为当前验证结果。
+
+## 修订说明
+
+v2.2：2026-11-16，按更新后的 R2 模板集中介绍两图中的类与对象，并明确终端协议和布局函数角色，保留导航行为与测试契约。
+
+v2.1：2026-11-16，按更新后的 R2 模板补充整体设计引用、核心类图和关键交互时序，保留业务与测试契约。

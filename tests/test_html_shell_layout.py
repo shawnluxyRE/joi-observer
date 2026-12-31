@@ -126,7 +126,7 @@ def test_all_panel_titles_and_outer_borders_have_explicit_roles_without_extra_ro
     areas = {region.name: region for region in frame.regions}
     for name, title, role in (("gpu", "GPU", "primary"), ("host", "Host Resources", "secondary"),
                                ("storage", "Storage", "secondary"), ("docker", "Docker", "secondary"),
-                               ("service", "Models", "secondary")):
+                               ("service", "vLLM", "secondary")):
         area = areas[name]
         headings = [cell for cell in frame.cells if cell.row == area.row and cell.text == f" {title} "]
         assert len(headings) == 1 and headings[0].role == role

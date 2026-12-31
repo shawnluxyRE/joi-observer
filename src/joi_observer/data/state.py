@@ -20,7 +20,7 @@ from joi_observer.data.models import (
     StateSnapshot,
 )
 from joi_observer.error_log import Failure
-from joi_observer.data.vllm import VllmAccumulator, VllmCollectionResult, VllmSpec
+from joi_observer.data.vllm import VllmAccumulator, VllmSpec
 
 
 def _number(value: object, *, positive: bool = False) -> bool:
@@ -92,7 +92,7 @@ class _ObjectState:
     比较，直到再取得下一次可比较的完整成功才可置True。该标记只声明基线
     可比性，不在此计算吞吐、计数器重置或均值。
 
-    stale 表示最近一次提交失败或模型未就绪；history 保存有效点和采样
+    stale 表示最近一次提交是否仍有实际采集失败；history 保存有效点和失败
     缺口，时间/点数裁剪由MonitorState统一执行。每个实例有独立deque，不能
     向采集器、TUI或Web暴露本对象及其可变容器；对外仅生成不可变快照。
     """
@@ -186,7 +186,7 @@ class MonitorState:
         observation再原子提交派生字段；其成功/局部失败使用VllmCollectionResult。
         也接受公共基类整对象失败；拒绝MetricCollectionResult。普通ObjectSpec
         路径（包括旧vllm命名空间测试）使用指标子类，不按key名称猜测特殊处理。
-        失败和 Basalt 未就绪均置 stale、打断基线并记录历史缺口，原始载荷不进入快照。
+        任何failure仍记整点历史缺口；原始payload不进入快照。
         """
         if not isinstance(result, CollectionResult):
             raise ValueError("Invalid collection result.")
@@ -214,16 +214,16 @@ class MonitorState:
 
         # Validate the entire submission before changing any live state.
         merged = tuple(incoming.get(metric.name, metric) for metric in entry.metrics)
-        previous_healthy = entry.latest_result is not None and not entry.stale
-        if previous_healthy:
-            entry.previous_success = entry.latest_result
+        previous = entry.latest_result
+        if previous is not None and previous.failure is None:
+            entry.previous_success = previous
             entry.previous_success_at = entry.sampled_at
-        entry.stale = result.failure is not None or (
-            isinstance(result, VllmCollectionResult) and result.unready)
-        entry.baseline_valid = previous_healthy and not entry.stale
+        entry.baseline_valid = (result.failure is None and previous is not None
+                                and previous.failure is None)
         entry.latest_result = result
         entry.sampled_at = sampled_at
         entry.metrics = merged
+        entry.stale = result.failure is not None
         entry.history.append(HistoryPoint(sampled_at, None if entry.stale else merged))
         oldest = sampled_at - self._history_seconds
         while entry.history and (entry.history[0].sampled_at < oldest

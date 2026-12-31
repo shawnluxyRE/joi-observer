@@ -1,6 +1,6 @@
 # joi-observer
 
-面向 Ubuntu Server 24.04 amd64 的宿主机监控工具。常驻服务统一采集 GPU、CPU、内存、磁盘、Docker、vLLM 和 Basalt 指标。每个 TUI 只读取同一服务的快照。无人查看时采集继续，退出 TUI 不停止服务。正常指标与约 60 秒历史仅保存在内存，受控采集错误日志单独轮转。
+面向 Ubuntu Server 24.04 amd64 的宿主机监控工具。常驻服务统一采集 GPU、CPU、内存、磁盘、Docker 和 vLLM；每个 TUI 只读取同一服务的快照。无人查看时采集继续，退出 TUI 不停止服务。正常指标与约 60 秒历史仅保存在内存，受控采集错误日志单独轮转。
 
 同机 Web 容器向内网浏览器提供 dashboard。TUI 与 Web 使用同一份宿主快照，每个页面可独立选择模型和主题。[同机 Web 看板](#同机-web-看板)
 
@@ -8,7 +8,7 @@
 
 以下为目标 Ubuntu 主机的部署说明，由管理员执行。
 
-需要 Python 3.12+；GPU 监控需要 NVIDIA 驱动及 `nvidia-smi`，Docker 监控需要 Docker CLI，模型监控需填写采集服务可直接访问的服务地址。
+需要 Python 3.12+；GPU 监控需要 NVIDIA 驱动及 `nvidia-smi`，Docker 监控需要 Docker CLI，模型配置填写直接 vLLM 地址。
 
 ### 1. 安装系统依赖和 uv
 
@@ -62,14 +62,11 @@ install -o joi-observer -g joi-observer-readers -m 0600 \
 | `collection_timeout` | 默认 3 秒，允许 0.1～60 秒，独立于采样间隔。 |
 | `mount_points` | 按顺序仅监控前三项，例如 `["/"]`；空列表关闭挂载项。 |
 | `containers` | `id` 是展示名称，`name` 是实际容器名称或完整 ID；空列表表示不监控容器。 |
-| `models` | 每项的 `id` 唯一。列表显示 `name`，详情显示 `served_model_name`，省略后者时用 `name` 核对服务身份并显示详情。`base_url` 填写服务协议、主机与可选端口，不带 `/v1`、`/metrics` 或网关路径。 |
-| `engine` | 每个模型独立设置，默认 `vllm`，支持 vLLM 0.31.0 的 `chat`、`embedding` 和 `reranker`。仅 `chat` 还可使用 `basalt`。引擎名须精确小写。 |
-| `api_key` | 可选的内联密钥，和 `api_key_file` 互斥。请用 YAML 引号保留字符串类型。 |
-| `api_key_file` | 可选的密钥文件绝对路径。允许指向普通文件的有效符号链接。需确保采集服务运行账户 `joi-observer` 有读取权限。 |
+| `models` | `id` 标识对象，列表显示 `name`，详情显示 `served_model_name`。地址填写直接 vLLM origin，不带 `/v1`、`/metrics` 或网关路径。 |
 | `gpu_ids` | 已确认的 GPU 索引字符串或完整 UUID，用于关联高亮。 |
 | `logging.directory` | 默认 `/var/lib/joi-observer`，错误日志为该目录下的 `error.log`。 |
 
-`joi-observer service` 依次查找 `--config PATH`、当前目录 `config.yaml`、`/etc/joi-observer/config.yaml`。配置和密钥只在启动时读取，修改或轮换后需重启采集服务。
+`joi-observer service` 查找配置：`--config PATH`、当前目录 `config.yaml`、`/etc/joi-observer/config.yaml`，按此顺序选择。配置仅在服务启动时加载，修改后必须重启。
 
 ### 4. 启用常驻服务
 
@@ -138,4 +135,6 @@ docker compose -p joi-observer -f /etc/joi-observer/web/current/compose.json up 
 
 ## 模型导航与键位
 
-模型面板（TUI `Models` / Web `MODELS`）中，↑↓ 按配置顺序选择模型。`q` 退出，`t` 切换主题。
+↑↓ 按配置顺序选择模型。`q` 退出，`t` 切换主题。
+
+底部显示 `vLLM` 和 `WebUI (disabled)`，暂不切换服务；←→、Enter、p、Tab 无操作。

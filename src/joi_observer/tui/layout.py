@@ -197,7 +197,7 @@ def compose_frame(
     顺序（reader 中 collector='gpu'）；新卡追加，故障或消失不删槽。禁止
     根据模型选择过滤或重排 GPU。以下为v1.12半页布局契约。
 
-    monotonic_now仅用于模型历史横轴，None时生产接线使用time.monotonic()；
+    monotonic_now仅用于vLLM历史横轴，None时生产接线使用time.monotonic()；
     显式值须有限非负且与快照history同一时钟域，不能从墙钟now转换得到。
     显式时钟在布局前验证；同域数值原样传给vllm_cells。
 
@@ -248,10 +248,10 @@ def compose_frame(
     时钟muted，以columns为右端，显示传入本机aware墙钟的
     YYYY-MM-DD HH:MM:SS，不强转UTC、不补CST。默认主题Hologram。
     Frame.theme 与 view.theme 一致，包含小窗口分支；不从标题反向推断主题。
-    底部切换位单独绘制当前 Models（primary），分隔符与 WebUI (disabled)
+    底部切换位单独绘制当前 vLLM（primary），分隔符与 WebUI (disabled)
     为 muted；不新增焦点或可切换入口。从 services.VLLM_SERVICE
     读取一次当前服务描述，title 用于服务标题和当前服务项，同一描述传入
-    services.footer_text 生成页脚。Select model 属于 Models 的
+    services.footer_text 生成页脚。Select model 属于 vLLM 的
     navigation_label；不能固定为所有服务共用的文字。当前页脚为
     '↑↓ Select model    t Theme    q Quit'，role=primary；箭头、间距及
     t Theme/q Quit 不随服务变化。沿用服务切换位和
