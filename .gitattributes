@@ -1,4 +1,5 @@
 # Recorded fixture hashes require identical bytes on every checkout platform.
+tests/fixtures/basalt/0.11.0/* -text
 tests/fixtures/vllm/0.31.0/*.prom -text
 tests/fixtures/vllm/0.31.0/*-models.json -text
 tests/fixtures/vllm/0.31.0/*-version.json -text

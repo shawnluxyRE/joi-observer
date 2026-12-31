@@ -54,6 +54,44 @@ async function openPage(failAtOpen = false) {
     get: selector => doc.querySelector(selector)};
 }
 
+async function checkModelRestart({get, win, doc, send}) {
+  const check = (line, status, waiting) => {
+    const {models} = JSON.parse(line).metadata;
+    for (const model of models) {
+      const button = get(`[data-model-id="${model.id}"]`);
+      const label = button.querySelector(".model-name");
+      const port = model.explicit_port === null ? "" : " / :" + model.explicit_port;
+      requireThat(label.textContent === model.name && label.title === model.name,
+        `${model.id}: expected ${model.name}, got ${label.textContent} / ${label.title}`);
+      requireThat(button.querySelector(".model-type").textContent === model.type.toUpperCase() + port,
+        model.id + " type and explicit port");
+      requireThat(button.querySelector(".model-state").textContent === status &&
+        button.querySelector(".counts").lastChild.textContent === waiting + " waiting", model.id + " load");
+    }
+    const title = get("#detail h2");
+    requireThat(title.textContent === models[0].served_model_name && title.title === title.textContent &&
+      get(".detail-route").textContent === ":" + models[0].effective_port &&
+      get("#detail .model-state").textContent === status, "detail matches the selected card");
+  };
+  await send(setup.sample);
+  check(setup.sample, "READY", 0);
+  const focus = setup.retry ? "#theme" : '[data-model-id="search"]';
+  get(focus).focus();
+  const old = win.connection;
+  old.close();
+  await untilShown(() => shown(get("#retry")) && !get("#retry").disabled, "retry available");
+  if (setup.retry) get("#retry").click();
+  await untilShown(() => win.connection !== old, "same document reopens live stream", 3500);
+  await send(setup.next);
+  check(setup.next, "QUEUED", 3);
+  requireThat(doc.activeElement === get(focus), "preserve focus across restart");
+  get('[data-model-id="search"]').click();
+  requireThat(get("#detail h2").textContent === "rerank", "select updated model");
+  get('[data-model-id="chat"]').click();
+  check(setup.next, "QUEUED", 3);
+  requireThat(win.requests.join() === "/api/live,/api/live", "one request per connection");
+}
+
 async function observe() {
   if (setup.scene === "initial-failure") {
     const failed = await openPage(true);
@@ -69,6 +107,7 @@ async function observe() {
     return;
   }
   const a = await openPage();
+  if (setup.scene === "restart") return checkModelRestart(a);
   if (setup.scene === "full-window") return checkFullWindow(a);
   if (setup.scene === "left-boundary") return checkLeftBoundary(a);
   if (setup.scene === "scroll-window") return checkScrollingWindow(a);
@@ -91,12 +130,21 @@ async function observe() {
     .flatMap(el => [el.title, el.getAttribute("aria-label")]).join(" ");
   requireThat(/estimated host UTC at connection/i.test(descriptions), "UTC clock identifies its estimate");
 
+  // P-UI-004, P-UI-005, P-UI-006, P-UI-009: the rail has no separate title or engine badge.
+  requireThat(text("#vllm legend") === "MODELS" && text('nav [aria-current="page"]') === "Models" &&
+    text("nav button[disabled]") === "WebUI", "model panel and service navigation");
+  requireThat(get("#models").getAttribute("aria-label") === "Choose a model" && !get("#models h2") &&
+    !/MODELS\s*\//i.test(text("#models")) && !/vllm|basalt/i.test(text("#vllm")) &&
+    !get("[data-engine]"), "model list and details hide engine names");
+  requireThat(text("#docker legend") === "DOCKER" &&
+    text("#gpu legend") === "GPU FABRIC / " + setup.count + " DEVICES", "hardware titles");
+
   if (setup.scene === "empty") {
     for (const [selector, label] of [["#gpu", "No NVIDIA GPUs"], ["#models", "No models configured"],
       ["#docker", "No containers configured"], ["#storage", "No mount points configured"]]) {
-      requireThat(text(selector).includes(label), label);
+      requireThat(text(selector).split(label).length === 2, "exactly one " + label);
     }
-    requireThat(!get("#detail svg") && !get("[data-model-id]"), "no invented model or plot");
+    requireThat(!get("#detail").childElementCount && !get("[data-model-id]"), "no invented model or plot");
     return;
   }
 
@@ -122,6 +170,16 @@ async function observe() {
       "host stack ordering");
     const mobile = setup.width <= 600;
     checkHardwareAndShell(a, mobile);
+    const track = get('[data-list-body="model"]');
+    requireThat(Math.abs(box(track).height - box(get("#models")).height) < .5 &&
+      Math.abs(box(track.firstElementChild).top - box(get("#models")).top) < .5,
+      "the model track fills the rail from the top");
+    if (mobile) {
+      const buttons = visibleRows(track, "model");
+      requireThat(buttons.every(button => Math.abs(box(button).top - box(buttons[0]).top) < .5 &&
+        Math.abs(box(button).width - box(buttons[0]).width) < .5), "one row of three equal widths");
+    }
+    await checkDockerTitle(a);
     requireThat(mobile ? host.top >= gpuBox.bottom - 1 : host.left >= gpuBox.right - 1,
       "responsive GPU/host panels");
     const info = box(get("#detail"));
@@ -162,9 +220,20 @@ async function observe() {
         panel.querySelector("[data-list-body]").style.setProperty("max-height", height + "px", "important");
       }
       await untilShown(() => [firstPanel, secondPanel].every(panel =>
-        ids(panel, kind).join() === expected.join()), "both pages show only the complete prefix of " + kind);
+        ids(panel, kind).join() === expected.join() &&
+        panel.querySelectorAll('[data-' + kind + '-id]').length === expected.length),
+        "both pages show only the complete prefix of " + kind);
       requireThat(Math.abs(box(firstPanel).height - box(secondPanel).height) < 1, "overflow does not grow " + kind);
     }
+    const last = second.get('[data-model-id="m2"]');
+    last.click();
+    const arrow = key => last.dispatchEvent(new second.win.KeyboardEvent("keydown", {key, bubbles: true}));
+    arrow("ArrowDown");
+    requireThat(last.getAttribute("aria-pressed") === "true" && second.get("#detail h2").innerText === "Alias 2",
+      "hidden trailing model cannot be selected by arrow keys");
+    arrow("ArrowUp");
+    requireThat(second.get('[aria-pressed="true"][data-model-id]').dataset.modelId === "m1" &&
+      second.get("#detail h2").innerText === "双模型", "visible model remains reachable");
     requireThat(section.scrollWidth <= section.clientWidth + 1, "no horizontal page overflow");
     return;
   }

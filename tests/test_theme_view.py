@@ -181,7 +181,7 @@ def test_brand_hardware_model_route_and_footer_use_semantic_roles(theme):
     assert next(cell for cell in host if cell.row == ram_row and cell.text == "4 / ").role == "muted"
     assert next(cell for cell in host if cell.row == ram_row and cell.text == "16").role == "text"
     service = cells_in(frame, "service")
-    assert next(cell for cell in service if cell.text == " vLLM ").role == "secondary"
+    assert next(cell for cell in service if cell.text == " Models ").role == "secondary"
     assert all(cell.role == "primary" for cell in service if cell.text == "Model-chat")
     assert next(cell for cell in service if cell.text == ":8000").role == "secondary"
     assert "Total 3 seq" in row_text(service, regions(frame)["service"].row + 7)

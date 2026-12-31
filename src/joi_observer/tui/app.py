@@ -124,7 +124,7 @@ class ViewActions(Protocol):
     def on_key(self, key: str) -> None:
         """接收归一化键名；up/down 单步且首尾停留，t 切主题而保留模型。
 
-        left/right 及未声明键无动作；服务固定 vLLM，不进入 WebUI。
+        left/right 及未声明键无动作，服务固定为 Models，不进入 WebUI。
         操作不能修改快照、配置、GPU 槽位或采样。q 由应用全局处理。
         """
         ...

@@ -27,18 +27,38 @@ async function checkCapacities(page) {
         ids(page.get(selector), attr).length === count, `${kind}: ${count} complete rows at ${height}px`);
     }
     if (kind === "docker") {
-      const label = page.get("#docker").innerText;
-      requireThat(label.includes(String(setup.count)) && !label.includes("No containers configured"),
+      await untilShown(() => page.get("#docker legend").innerText === "DOCKER" && !body.childElementCount,
         "configured Docker list can be distinguished at zero capacity");
     }
     if (kind === "model") {
-      await untilShown(() => page.doc.activeElement === page.get("#models h2") &&
-        ![...page.get("#detail").querySelectorAll("svg,[data-metric]")].some(shown),
-        "empty rail transfers model focus to its heading and clears details");
+      await untilShown(() => page.doc.activeElement === page.get("#models") &&
+        !body.childElementCount && !page.get("#detail").childElementCount &&
+        !page.get('#gpu [data-linked="true"]'),
+        "empty rail takes model focus and clears details and GPU links");
     }
     style.remove();
     await untilShown(() => ids(page.get(selector), attr).length === naturalCount, "natural prefix restored for " + kind);
   }
+}
+
+async function checkDockerTitle(page) {
+  // P-UI-010, P-UI-011: two complete rows, one extra container, then no room.
+  const small = await openPage();
+  await small.send(setup.two_containers);
+  await untilShown(() => visibleRows(small.get("#docker"), "container").length === 2, "two visible containers");
+  requireThat(small.get("#docker legend").innerText === "DOCKER", "no count at normal capacity");
+  const track = page.get('[data-list-body="docker"]');
+  const limit = box(visibleRows(track, "container")[1]).bottom - box(track).top;
+  track.style.maxHeight = limit + "px";
+  await untilShown(() => track.childElementCount === 2 &&
+    ids(track, "container").join() === "worker-0,worker-1", "only the complete container prefix remains");
+  requireThat(page.get("#docker legend").innerText === "DOCKER", "no count on overflow");
+  track.style.maxHeight = "0px";
+  await untilShown(() => !track.childElementCount, "a configured Docker track stays blank at zero capacity");
+  requireThat(page.get("#docker legend").innerText === "DOCKER" && !track.textContent.trim(),
+    "zero capacity shows neither a count nor a placeholder");
+  track.style.removeProperty("max-height");
+  await untilShown(() => visibleRows(track, "container").length >= 2, "restore Docker capacity");
 }
 
 function metric(page, name) {

@@ -26,13 +26,13 @@ import asyncio, curses, json, socket, sys, time
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from joi_observer.config import AppConfig, ModelConfig, ModelType
+from joi_observer.config import AppConfig, ModelConfig, ModelEngine, ModelType
 from joi_observer.data.models import Metric, ObjectKey, ObjectSnapshot, StateSnapshot
 from joi_observer.data.vllm import make_vllm_spec
 from joi_observer.tui.app import CursesTerminal, ObserverApp
 from joi_observer.tui.layout import HostInfo
 
-directory, report = map(Path, sys.argv[1:])
+directory, report = map(Path, sys.argv[1:3])
 connections = []
 
 def forbidden(*args, **kwargs):
@@ -49,6 +49,10 @@ curses.init_color = forbidden_palette_write
 models = tuple(ModelConfig(kind.value, kind, kind.value.upper(), f'http://offline.invalid:{8000 + index}',
                            ('0', '1', '2', '3') if kind == ModelType.CHAT else ('4',))
                for index, kind in enumerate(ModelType))
+if sys.argv[3] == 'empty':
+    models = ()
+elif sys.argv[3] == 'navigation':
+    models = (replace(models[0], engine=ModelEngine.BASALT), *models[1:])
 objects = [ObjectSnapshot(ObjectKey('gpu', f'GPU-00000000-0000-0000-0000-{index:012d}'),
                           (Metric('index', index), Metric('name', 'NVIDIA GeForce RTX')),
                           sampled_at=time.monotonic()) for index in range(5)]
@@ -101,6 +105,7 @@ class ObservedTerminal:
                   ((0, 1), (1, 14), (1, 16), (0, 18))]
         blank = screen.inch(0, 70)
         service = next(region for region in frame.regions if region.name == 'service')
+        docker = next(region for region in frame.regions if region.name == 'docker')
         gpu = next(region for region in frame.regions if region.name == 'gpu')
         divider = service.column + 27
         names = {model.name for model in models}
@@ -111,6 +116,10 @@ class ObservedTerminal:
                          and cell.column < divider and cell.role == 'primary'}
         observation = {
             'step': self.pending,
+            'titles': [screen.instr(region.row, region.column + 2).decode().split('─')[0]
+                       for region in (service, docker)],
+            'first_row': screen.instr(service.row + 1, service.column + 2, 24).decode().rstrip(),
+            'visible': ' '.join(cell.text for cell in frame.cells),
             'selected': [cell.text for cell in frame.cells if cell.text in names
                          and cell.column < divider and cell.role == 'primary'],
             'detail_name': [cell.text for cell in right
@@ -168,9 +177,10 @@ finally:
 '''
 
 
-@pytest.mark.parametrize("checks,height", [("navigation", 45), ("theme-name", 48), ("colors", 45)],
-                         ids=("navigation", "theme-name", "colors"))
+@pytest.mark.parametrize("checks,height", [("navigation", 45), ("theme-name", 48), ("colors", 45), ("empty", 45)],
+                         ids=("navigation", "theme-name", "colors", "empty"))
 def test_real_arrows_drive_default_app_and_disabled_keys_preserve_selection(tmp_path, checks, height):
+    """P-UI-001, P-UI-003 — both themes and the empty state in a local PTY."""
     import fcntl
     import pty
     import select
@@ -183,7 +193,7 @@ def test_real_arrows_drive_default_app_and_disabled_keys_preserve_selection(tmp_
     original = termios.tcgetattr(slave)
     env = dict(os.environ, TERM="xterm-256color", LANG="C.UTF-8")
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
-    child = subprocess.Popen([sys.executable, "-c", CHILD, str(tmp_path), str(report)],
+    child = subprocess.Popen([sys.executable, "-c", CHILD, str(tmp_path), str(report), checks],
                              stdin=slave, stdout=slave, stderr=slave, env=env)
     captured = bytearray()
 
@@ -206,7 +216,7 @@ def test_real_arrows_drive_default_app_and_disabled_keys_preserve_selection(tmp_
         output_by_step = [wait_for_ack(0)]
         # Both standard CSI and application-mode SS3 arrows reach real ncurses.
         inputs = (b"\x1b[B", b"\x1bOB", b"\x1b[D", b"\x1bOC",
-                  b"\x1bOA", b"t", b"t", b"\r", b"p")
+                  b"\x1bOA", b"t", b"t", b"\r", b"\tp")
         for step, sequence in enumerate(inputs, 1):
             os.write(master, sequence)
             output_by_step.append(wait_for_ack(step))
@@ -233,6 +243,19 @@ def test_real_arrows_drive_default_app_and_disabled_keys_preserve_selection(tmp_
         frames = result["frames"]
         assert [frame["step"] for frame in frames] == list(range(10))
         assert result["reads"] >= len(frames)
+        for step, frame in enumerate(frames):
+            assert frame["titles"] == [" Models ", " Docker "]
+            assert "".join(frame["switch"]) == "Models  /  WebUI (disabled)"
+            assert " ".join(frame["footer"]) == "↑↓ Select model    t Theme    q Quit"
+            assert not re.search(r"vllm|basalt|MODELS\s*/\s*\d", frame["visible"], re.I)
+            assert frame["first_row"] == ("No models configured" if checks == "empty" else "")
+            if checks == "empty":
+                assert frame["visible"].count("No models configured") == 1
+                assert frame["visible"].count("No containers configured") == 1
+                assert not frame["selected"] and not frame["detail"]
+                assert frame["theme"] == [f"Theme: {'Moonlight' if step == 6 else 'Hologram'} [t]"]
+        if checks == "empty":
+            return
         expected = ["chat", "embedding", "reranker", "reranker", "reranker",
                     "embedding", "embedding", "embedding", "embedding", "embedding"]
         assert [frame["selected"] for frame in frames] == [[kind.upper()] for kind in expected]
@@ -274,9 +297,6 @@ def test_real_arrows_drive_default_app_and_disabled_keys_preserve_selection(tmp_
             assert "DECODE HISTORY | tok/s" in frame["detail"] if kind == "chat" else "RATE HISTORY | seq/s" in frame["detail"]
             assert "TTFT" in frame["detail"] if kind == "chat" else "Avg latency" in frame["detail"]
             assert frame["theme"] == [f"Theme: {'Moonlight' if step == 6 else 'Hologram'} [t]"]
-            assert "vLLM" in " ".join(frame["switch"])
-            assert "WebUI (disabled)" in " ".join(frame["switch"])
-            assert " ".join(frame["footer"]) == "↑↓ Select model    t Theme    q Quit"
             assert frame["regions"] == frames[0]["regions"]
     finally:
         if child.poll() is None:

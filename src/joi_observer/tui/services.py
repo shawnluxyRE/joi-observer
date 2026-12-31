@@ -17,14 +17,14 @@ class ServicePresentation:
     navigation_label: str
 
 
-VLLM_SERVICE = ServicePresentation("vllm", "vLLM", "Select model")
+VLLM_SERVICE = ServicePresentation("vllm", "Models", "Select model")
 
 
 def footer_text(service: ServicePresentation) -> str:
     """用当前服务的导航说明组成单行页脚，无 I/O 或状态修改。
 
     返回 '↑↓ {service.navigation_label}    t Theme    q Quit'；箭头、四空格
-    分隔与全局主题/退出提示固定。Select model 是 vLLM 描述的值，不能
+    分隔与全局主题/退出提示固定。Select model 是 Models 描述的值，不能
     在通用页脚中固定为所有服务的操作。不同描述仅替换导航说明，不自行
     推断行为或启用服务。调用方保证描述合法，外层布局负责宽度裁切。
     """

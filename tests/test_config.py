@@ -2,8 +2,10 @@
 
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+import re
 
 import pytest
+import yaml
 
 import joi_observer.config as config_module
 from joi_observer.config import (
@@ -56,6 +58,7 @@ def shared_config_path(tmp_path, monkeypatch):
 
 
 def test_cwd_config_wins_over_shared_config(tmp_path, shared_config_path):
+    """P-CFG-002"""
     shared_config_path.write_text("{}", encoding="utf-8")
     local = write_config(tmp_path, "{}")
     assert resolve_config_path(None, cwd=tmp_path, home=tmp_path / "home") == local
@@ -81,6 +84,7 @@ def test_missing_explicit_file_never_falls_back(tmp_path):
 
 
 def test_missing_shared_config_reports_expected_path_without_home_fallback(tmp_path, shared_config_path):
+    """P-CFG-002"""
     home = tmp_path / "home"
     legacy_config = home / ".joi-observer" / "config.yaml"
     legacy_config.parent.mkdir(parents=True)
@@ -340,12 +344,19 @@ def test_configuration_snapshot_is_immutable():
         config.sample_interval = 2.0
 
 
-def test_packaged_example_covers_three_types_and_loads_after_copy(tmp_path):
+def test_packaged_example_covers_three_types_and_loads_after_copy(tmp_path, capsys):
+    """P-CFG-001, P-CFG-003, P-UI-012"""
+    from joi_observer.cli import run_command
+
+    assert run_command(["--example-config"]) == 0
     example = example_config_path()
+    assert capsys.readouterr().out.strip() == str(example)
     assert example.is_absolute() and example.is_file()
     copied = tmp_path / "config.yaml"
-    copied.write_bytes(example.read_bytes())
+    original = example.read_bytes()
+    copied.write_bytes(original)
     config = load_config(copied)
+    assert example.read_bytes() == copied.read_bytes() == original
     assert config.logging.directory == Path("/var/lib/joi-observer")
     assert [(container.id, container.name) for container in config.containers] == [
         ("chat-container", "flash-next-vllm"),
@@ -356,3 +367,11 @@ def test_packaged_example_covers_three_types_and_loads_after_copy(tmp_path):
         "qwen3.8-flash-next", "qwen3-embedding-4b", "qwen3-reranker-0.6b",
     ]
     assert [m.base_url for m in config.models] == ["http://127.0.0.1:8000", "http://127.0.0.1:8001", "http://127.0.0.1:8002"]
+    assert [m.id for m in config.models] == ["chat", "embedding", "reranker"]
+    assert all(m.gpu_ids == () and m.engine is config_module.ModelEngine.VLLM and m.api_key is None
+               for m in config.models)
+    assert all(set(item) == {"id", "type", "name", "served_model_name", "base_url", "gpu_ids"}
+               and item["gpu_ids"] == [] for item in yaml.safe_load(original)["models"])
+    comments = "\n".join(line for line in original.decode().splitlines() if line.lstrip().startswith("#"))
+    for word in ("engine", "vllm", "basalt", "api_key", "api_key_file"):
+        assert re.search(rf"\b{word}\b", comments)

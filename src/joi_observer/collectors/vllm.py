@@ -1,4 +1,4 @@
-"""vLLM 0.31.0 的只读、有界采集与原始语义解析。
+"""vLLM 0.31.0 与 Basalt 的只读、有界采集与原始语义解析。
 
 模块导入及构造不加载 HTTPX 或执行网络，也不执行包内采证代码。HTTPX 依赖采用
 >=0.28.1,<0.29，并仅在未注入 client_factory 的首次 get 中懒加载。
@@ -8,8 +8,8 @@ Collector 返回原始语义观测，由 MonitorState 计算速率、窗口和�
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 import json
 import inspect
@@ -18,7 +18,7 @@ import re
 from typing import Protocol
 from urllib.parse import urlsplit
 
-from joi_observer.config import AppConfig, ModelConfig, ModelType
+from joi_observer.config import AppConfig, ModelConfig, ModelEngine, ModelType
 from joi_observer.data.models import ObjectKey
 from joi_observer.data.vllm import (
     ChatEngineSample, CounterSample, LatencySample, PoolingEngineSample,
@@ -38,6 +38,20 @@ MAX_DECIMAL_EXPONENT = 400
 MAX_INTEGER_DIGITS = 400
 MAX_HTTP_CHUNK_BYTES = 64 * 1024
 METRICS_PATHS = ("/version", "/v1/models", "/metrics")
+BASALT_METRICS_PATHS = ("/v1/models", "/metrics")
+BASALT_READY_STATES = frozenset({"idle", "reading", "generating"})
+BASALT_UNREADY_STATES = frozenset({"loading", "asleep", "unloaded"})
+BASALT_TARGETS = frozenset({
+    "basalt_model_state",
+    "basalt_requests_running", "basalt_requests_waiting",
+    "basalt_prompt_tokens_total", "basalt_generation_tokens_total",
+    "basalt_time_to_first_token_seconds_sum", "basalt_time_to_first_token_seconds_count",
+    "basalt_time_to_first_token_seconds_bucket",
+    "basalt_request_queue_time_seconds_sum", "basalt_request_queue_time_seconds_count",
+    "basalt_request_queue_time_seconds_bucket",
+    "basalt_kv_cache_used_tokens", "basalt_kv_cache_capacity_tokens",
+})
+_HEADER_NAME = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+")
 _FAILURES = {
     ErrorKind.PARSE: ("response.invalid", "Invalid collection response."),
     ErrorKind.NOT_FOUND: ("object.not_found", "Configured object was not found."),
@@ -200,12 +214,12 @@ def _protect_httpx_response_close(response: object, *,
 class HttpResponse:
     """一次请求的状态码和有界响应字节；构造不做业务校验。
 
-    body 不进入快照/日志；3xx 不跟随，交给 Collector 分类。成功要求
+    body 不进入默认字符串表示、快照或日志；3xx 不跟随，交给 Collector 分类。成功要求
     status=200，且非 bool。HTTP 端口与解析入口分别校验各自字节上限。
     """
 
     status: int
-    body: bytes
+    body: bytes = field(repr=False)
 
 
 class HttpBodyTooLargeError(Exception):
@@ -219,7 +233,8 @@ class HttpPort(Protocol):
     timeout 为本次剩余总预算，必须有限正数且拒 bool；max_bytes 为正整数。
     """
 
-    async def get(self, url: str, *, timeout: float, max_bytes: int) -> HttpResponse:
+    async def get(self, url: str, *, timeout: float, max_bytes: int,
+                  headers: Mapping[str, str] | None = None) -> HttpResponse:
         """只读固定路径，返回状态码与字节。
 
         超时抛 TimeoutError，网络/TLS/依赖不可用归为 OSError，响应超限抛
@@ -233,6 +248,21 @@ class HttpPort(Protocol):
         ...
 
 
+def _request_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
+    if headers is None:
+        return {}
+    if not isinstance(headers, Mapping):
+        raise ValueError("Invalid HTTP headers.")
+    validated = {}
+    for key, value in headers.items():
+        if (type(key) is not str or not _HEADER_NAME.fullmatch(key)
+                or type(value) is not str or not value or value != value.strip()
+                or not value.isascii() or not value.isprintable()):
+            raise ValueError("Invalid HTTP headers.")
+        validated[key] = value
+    return validated
+
+
 class AsyncHttpClient:
     """HTTPX 异步适配器接口；可注入完全离线 client factory。
 
@@ -240,7 +270,7 @@ class AsyncHttpClient:
     follow_redirects=False、trust_env=False、verify=True。默认 factory 懒加载
     httpx.AsyncClient；测试注入 factory 时不加载 HTTPX，也不解析 DNS。
 
-    factory(**options) 返回具有 stream(method, url, *, timeout) 和 aclose()
+    factory(**options) 返回具有 stream(method, url, *, timeout, headers=None) 和 aclose()
     的对象。stream 返回异步上下文管理器，其 response 提供 status_code、
     headers、aiter_bytes(chunk_size=...)、aclose()。一次 get 只调用一次stream("GET",...)，
     不自行重试。即便无 Content-Length 也须按解压后的流式字节累计限长，
@@ -262,7 +292,8 @@ class AsyncHttpClient:
         self._closed = False
         self._active: asyncio.Task | None = None
 
-    async def get(self, url: str, *, timeout: float, max_bytes: int) -> HttpResponse:
+    async def get(self, url: str, *, timeout: float, max_bytes: int,
+                  headers: Mapping[str, str] | None = None) -> HttpResponse:
         """通过有界可取消流读取唯一请求；解压后的累计字节不能超过上限。"""
         if self._closed:
             raise RuntimeError("HTTP port is closed.")
@@ -283,6 +314,7 @@ class AsyncHttpClient:
             valid = False
         if not valid:
             raise ValueError("Invalid read-only HTTP target.")
+        request_headers = _request_headers(headers)
         self._active = asyncio.current_task()
         context = None
         entered = False
@@ -310,7 +342,8 @@ class AsyncHttpClient:
                             raise OSError("HTTP dependency unavailable.") from None
                         factory = AsyncClient
                     self._client = factory(follow_redirects=False, trust_env=False, verify=True)
-                context = self._client.stream("GET", url, timeout=timeout)
+                options = {"headers": request_headers} if request_headers else {}
+                context = self._client.stream("GET", url, timeout=timeout, **options)
                 response = await context.__aenter__()
                 entered = True
                 _protect_httpx_response_close(response, cleanup_deadline=cleanup_end)
@@ -550,12 +583,11 @@ def _real(token: str) -> float:
 
 
 def _check_ignored_value(token: str) -> None:
-    """Validate discarded exposition without applying business-field semantics.
+    """Check numeric resource limits without applying business-field semantics.
 
     Negative/fractional values and the Prometheus nonfinite spellings remain
-    legal for independent series. Resource limits still apply, even though no
-    business value will be built from the token. Required target fields keep
-    their separate group-local validation and failure behavior.
+    legal for independent series. Basalt checks every token here before the
+    lifecycle decision. vLLM checks required fields within each metric group.
     """
     if len(token) > MAX_NUMBER_CHARACTERS:
         raise _InvalidResponse()
@@ -568,6 +600,20 @@ def _check_ignored_value(token: str) -> None:
     if (number != 0 and number == number.to_integral_value()
             and number.adjusted() >= MAX_INTEGER_DIGITS):
         raise _InvalidResponse()
+
+
+def _samples(metrics: bytes) -> Iterator[tuple[str, dict[str, str], str]]:
+    sample_count = 0
+    for raw_line in _decode(metrics).split("\n"):
+        if len(raw_line.encode("utf-8")) > MAX_LINE_BYTES:
+            raise _InvalidResponse()
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        sample_count += 1
+        if sample_count > MAX_SAMPLE_LINES:
+            raise _InvalidResponse()
+        yield _sample(line)
 
 
 def _raw_observation(config: ModelConfig, metrics: bytes) -> tuple[VllmObservation, bool]:
@@ -588,17 +634,7 @@ def _raw_observation(config: ModelConfig, metrics: bytes) -> tuple[VllmObservati
     seen = set()
     process_started_at = None
     process_seen = False
-    sample_count = 0
-    for raw_line in _decode(metrics).split("\n"):
-        if len(raw_line.encode("utf-8")) > MAX_LINE_BYTES:
-            raise _InvalidResponse()
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        sample_count += 1
-        if sample_count > MAX_SAMPLE_LINES:
-            raise _InvalidResponse()
-        name, labels, value = _sample(line)
+    for name, labels, value in _samples(metrics):
         if name == "process_start_time_seconds":
             if process_seen or labels:
                 raise _InvalidResponse()
@@ -749,13 +785,111 @@ def parse_scrape(
                                 failure=_failure(ErrorKind.PARSE) if partial else None)
 
 
+def _basalt_sample(fields: dict[str, str]) -> ChatEngineSample:
+    def latency(base: str) -> LatencySample:
+        token = fields[base + "_sum"]
+        seconds = _real(token)
+        count = _integer(fields[base + "_count"])
+        # 非零的十进制小数可能在转换为 float 时下溢为 0。
+        if count == 0 and Decimal(token) != 0:
+            raise ValueError()
+        return LatencySample(seconds, count)
+
+    def optional_count(name: str) -> int | None:
+        return _integer(fields[name]) if name in fields else None
+
+    used = optional_count("basalt_kv_cache_used_tokens")
+    capacity = optional_count("basalt_kv_cache_capacity_tokens")
+    fraction = None
+    if capacity is not None:
+        if used is None or used > capacity:
+            raise ValueError()
+        if capacity > 0:
+            fraction = used / capacity
+    return ChatEngineSample(
+        engine_id="basalt",
+        running=_integer(fields["basalt_requests_running"]),
+        waiting=_integer(fields["basalt_requests_waiting"]),
+        queue=latency("basalt_request_queue_time_seconds"),
+        kv_cache_fraction=fraction,
+        prompt_tokens=CounterSample(_integer(fields["basalt_prompt_tokens_total"])),
+        generation_tokens=CounterSample(_integer(fields["basalt_generation_tokens_total"])),
+        ttft=latency("basalt_time_to_first_token_seconds"),
+    )
+
+
+def _raw_basalt_observation(config: ModelConfig, metrics: bytes) -> VllmObservation | None:
+    identity = config.served_model_name or config.name
+    states: dict[str, str] = {}
+    fields: dict[str, str] = {}
+    seen = set()
+    # 未就绪时也必须检查完整报文，不能在状态行处提前返回。
+    for name, labels, value in _samples(metrics):
+        _check_ignored_value(value)
+        if name not in BASALT_TARGETS:
+            continue
+        if "model_name" not in labels:
+            raise _InvalidResponse()
+        if labels["model_name"] != identity:
+            continue
+        key = (name, tuple(sorted(labels.items())))
+        if key in seen:
+            raise _InvalidResponse()
+        seen.add(key)
+        if name == "basalt_model_state":
+            state = labels.get("state")
+            if set(labels) != {"model_name", "state"} or not state or not state.isprintable():
+                raise _InvalidResponse()
+            states[state] = value
+        elif name.endswith("_bucket"):
+            if set(labels) != {"model_name", "le"}:
+                raise _InvalidResponse()
+        else:
+            if set(labels) != {"model_name"}:
+                raise _InvalidResponse()
+            fields[name] = value
+    if not seen:
+        raise _MissingIdentity()
+
+    try:
+        active = None
+        for state, token in states.items():
+            flag = _integer(token)
+            if flag == 0:
+                continue
+            if flag != 1 or active is not None:
+                raise ValueError()
+            active = state
+        if active in BASALT_UNREADY_STATES:
+            return None
+        if active not in BASALT_READY_STATES:
+            raise ValueError()
+        sample = _basalt_sample(fields)
+    except (KeyError, ValueError):
+        raise _InvalidResponse() from None
+    return VllmObservation(ModelType.CHAT, identity, (sample,))
+
+
+def parse_basalt_scrape(config: ModelConfig, *, models: bytes, metrics: bytes) -> VllmCollectionResult:
+    """解析 Basalt 的目录与纯文本指标，区分就绪、未就绪和整对象失败。"""
+    if config.engine is not ModelEngine.BASALT or config.type is not ModelType.CHAT:
+        raise ValueError("Expected a Basalt chat model.")
+    try:
+        _check_models(models, config.served_model_name or config.name)
+        observation = _raw_basalt_observation(config, metrics)
+    except _MissingIdentity:
+        return _failed(config, ErrorKind.NOT_FOUND)
+    except _InvalidResponse:
+        return _failed(config, ErrorKind.PARSE)
+    return VllmCollectionResult(ObjectKey("vllm", config.id), observation, unready=observation is None)
+
+
 class VllmCollector:
     """每配置模型一个Collector，独占HttpPort；构造只保存依赖与静态spec。
 
-    每次collect严格按 /version → /v1/models → /metrics 顺序GET，使用同一
-    timeout总预算，后续请求只获得剩余预算；不各自重新获得完整timeout。
-    三次响应每份最多MAX_RESPONSE_BYTES。每轮重新校验版本和身份，不能因
-    之前成功永久缓存身份。所有端点来自config.base_url，不访问其他地址。
+    vLLM 每轮依次请求 /version → /v1/models → /metrics，Basalt 跳过 /version。
+    单轮各步共享 timeout 总预算，单响应最多 MAX_RESPONSE_BYTES。每轮重新
+    校验身份。所有端点来自 config.base_url，认证头只在当前请求内构造。
 
     HTTP401/403映射permission/access.denied，404映射not_found/object.not_found；
     其余非200（含3xx）映射unavailable/source.unavailable。状态类型/格式错误
@@ -777,7 +911,7 @@ class VllmCollector:
         self._active: asyncio.Task | None = None
 
     async def collect(self) -> VllmCollectionResult:
-        """执行单预算三次只读请求，逐步核对身份后调用纯 parser。"""
+        """执行单预算只读请求，逐步核对身份后调用纯 parser。"""
         if self._closed:
             raise RuntimeError("Collector is closed.")
         if self._active is not None:
@@ -785,15 +919,24 @@ class VllmCollector:
         self._active = asyncio.current_task()
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.timeout
+        basalt = self.config.engine is ModelEngine.BASALT
+        paths = BASALT_METRICS_PATHS if basalt else METRICS_PATHS
         bodies = []
         try:
-            async with asyncio.timeout(self.timeout):
-                for path in METRICS_PATHS:
+            async with asyncio.timeout_at(deadline):
+                for path in paths:
                     remaining = deadline - loop.time()
                     if remaining <= 0:
                         raise TimeoutError()
-                    response = await self.http.get(self.config.base_url.rstrip("/") + path,
-                                                   timeout=remaining, max_bytes=MAX_RESPONSE_BYTES)
+                    headers = {}
+                    if self.config.api_key is not None:
+                        headers["Authorization"] = f"Bearer {self.config.api_key}"
+                    if basalt and path == "/metrics":
+                        headers["Accept"] = "text/plain"
+                    options = {"headers": headers} if headers else {}
+                    url = self.config.base_url.rstrip("/") + path
+                    response = await self.http.get(url, timeout=remaining, max_bytes=MAX_RESPONSE_BYTES,
+                                                   **options)
                     if (not isinstance(response, HttpResponse) or type(response.status) is not int
                             or not 100 <= response.status <= 599):
                         return _failed(self.config, ErrorKind.PARSE)
@@ -801,13 +944,13 @@ class VllmCollector:
                         kind = {401: ErrorKind.PERMISSION, 403: ErrorKind.PERMISSION,
                                 404: ErrorKind.NOT_FOUND}.get(response.status, ErrorKind.UNAVAILABLE)
                         return _failed(self.config, kind)
-                    # Check transport substitutes too, before subsequent requests.
-                    _decode(response.body)
                     if path == "/version":
                         _check_version(response.body)
                     elif path == "/v1/models":
                         _check_models(response.body, self.config.served_model_name or self.config.name)
                     bodies.append(response.body)
+                if basalt:
+                    return parse_basalt_scrape(self.config, models=bodies[0], metrics=bodies[1])
                 return parse_scrape(self.config, version=bodies[0], models=bodies[1], metrics=bodies[2])
         except TimeoutError:
             return _failed(self.config, ErrorKind.TIMEOUT)

@@ -1,4 +1,4 @@
-"""从已计算的只读快照生成 vLLM 服务窗口内容，不访问采集器或状态写接口。
+"""从已计算的只读快照生成模型服务窗口内容，不访问采集器或状态写接口。
 
 布局边框、服务切换位和键位栏由外层绘制；本模块只产生服务矩形内部的文字。
 输入计数、速率、窗口均值均已由状态层确定，视图不进行计数差分或跨采样求和。
@@ -38,7 +38,7 @@ def vllm_cells(
     为非负整数。只绘制其内部，不覆盖边框或外层 service_switch/footer。
     左栏内容固定[column+2,column+26)，分隔线column+27，右详情起于
     L=column+30，止于R=column+width-2（不含）。120列时历史图区宽88。
-    左+1行'MODELS / n'为muted；每项3行加1空行，容量(height-2)//4，
+    左+1行仅空配置时显示提示。有模型时该行留空，每项3行加1空行，容量(height-2)//4，
     按配置顺序保留含选中项的连续窗口，不因列表数量提高最小窗口高度。
     第i个可见项在+2+4i行，column+2可绘选中›，名称从column+4起；
     名称必须在column+19前结束，column+20起预留6字符READY/QUEUED/STALE，
@@ -164,7 +164,6 @@ def vllm_cells(
         put(offset, column, value, value_width, count_role(name, obj))
         put(offset, column + value_width + 1, label, label_width, "muted")
 
-    put(1, region.column + 2, f"MODELS / {len(config.models)}", 24, "muted")
     for index in range(first, min(first + capacity, len(config.models))):
         model = config.models[index]
         obj = objects.get(model.id)
@@ -260,7 +259,7 @@ def _status(obj: ObjectSnapshot | None) -> tuple[str, str]:
 
 
 def _bounded_number(metric: Metric, width: int) -> str:
-    """Format vLLM numbers to at most 3 decimal places; compress before clipping."""
+    """Format model metrics to at most 3 decimal places and compress before clipping."""
     number: Decimal | None = None
     if metric.applicable and type(metric.value) is float and math.isfinite(metric.value):
         number = Decimal(str(metric.value))

@@ -1,4 +1,4 @@
-"""vLLM 的不可变语义观测、静态展示声明与状态层计算接口。
+"""vLLM 与 Basalt 的不可变语义观测、静态展示声明与状态层计算接口。
 
 采集器仅产生当前观测，MonitorState 独占 VllmAccumulator；展示层只读 Metric。
 构造与静态字段声明不访问任何外部资源；窗口仅由状态提交推进。
@@ -7,12 +7,12 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 import math
 from types import MappingProxyType
 
-from joi_observer.config import ModelConfig, ModelType
+from joi_observer.config import ModelConfig, ModelEngine, ModelType
 from joi_observer.data.models import CollectionResult, Metric, ObjectKey, ObjectSpec
 from joi_observer.data.vllm_window import EngineCounter, LatencyInterval, _latency_totals, counter_rate
 from joi_observer.error_log import Failure
@@ -88,7 +88,7 @@ class PoolingEngineSample(EngineSample):
 
 @dataclass(frozen=True)
 class VllmObservation:
-    """一次已核对版本与身份的采样，不含差分、窗口或界面状态。
+    """一次已核对模型身份的采样，不含差分、窗口或界面状态。
 
     model_name为服务身份而非展示名；engines为非空、唯一engine_id的冻结tuple。
     Chat仅包含ChatEngineSample；Embedding/Reranker仅包含PoolingEngineSample。
@@ -105,19 +105,20 @@ class VllmObservation:
 
 @dataclass(frozen=True)
 class VllmCollectionResult(CollectionResult):
-    """模型语义结果；签名为(key, observation=None, *, failure=None)。
+    """模型语义结果。Basalt 未就绪时仅设置 unready，不携带观测或故障。
 
     仅携带原始不可变观测，不提供metrics字段；展示指标由状态层计算。
-    成功必须有完整观测，局部失败保留有效观测字段；整对象失败可无观测。
+    健康必须有完整观测，仅 vLLM 局部失败可保留有效观测字段。
     消费边界校验其与VllmSpec的身份/类型，构造不做业务计算或I/O。
     """
 
     observation: VllmObservation | None = None
+    unready: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True)
 class VllmSpec(ObjectSpec):
-    """携带模型类型和期望身份的ObjectSpec；仅由State的vLLM分支消费。
+    """携带模型类型、引擎和期望身份的 ObjectSpec，供状态层的模型分支使用。
 
     key使用vllm命名空间与配置id；metrics为相应类型固定模板，所有初值为None。
     不能通过Metric排列或字符串字段名猜测模型类型。默认仅满足数据类声明顺序，
@@ -126,6 +127,7 @@ class VllmSpec(ObjectSpec):
 
     model_type: ModelType = ModelType.CHAT
     served_model_name: str = ""
+    engine: ModelEngine = ModelEngine.VLLM
 
 
 _CHAT = (
@@ -149,10 +151,16 @@ VLLM_TEMPLATES = MappingProxyType({
 })
 
 
+def _valid_engine(engine: ModelEngine, model_type: ModelType) -> bool:
+    return isinstance(engine, ModelEngine) and (engine is ModelEngine.VLLM or model_type is ModelType.CHAT)
+
+
 def make_vllm_spec(config: ModelConfig) -> VllmSpec:
     """从已验证配置构造静态声明；无IO、采集、聚合或窗口计算。"""
+    if not _valid_engine(config.engine, config.type):
+        raise ValueError("Invalid model engine or type.")
     return VllmSpec(ObjectKey("vllm", config.id), VLLM_TEMPLATES[config.type],
-                    config.type, config.served_model_name or config.name)
+                    config.type, config.served_model_name or config.name, config.engine)
 
 
 def _number(value: object, *, positive: bool = False) -> bool:
@@ -230,6 +238,7 @@ class VllmAccumulator:
                 or spec.key.collector != "vllm" or not _identity(spec.key.object_id)
                 or len(spec.key.object_id) > 128 or "://" in spec.key.object_id
                 or not isinstance(spec.model_type, ModelType)
+                or not _valid_engine(spec.engine, spec.model_type)
                 or not _identity(spec.served_model_name)
                 or spec.metrics != VLLM_TEMPLATES[spec.model_type]
                 or not _number(history_seconds, positive=True)
@@ -259,11 +268,22 @@ class VllmAccumulator:
                 or result.key != self.spec.key
                 or result.failure is not None and not isinstance(result.failure, Failure)):
             raise ValueError("Invalid vLLM result or sample time.")
-        observation = result.observation if type(result) is VllmCollectionResult else None
+        basalt = self.spec.engine is ModelEngine.BASALT
+        observation = None
+        if isinstance(result, VllmCollectionResult):
+            if type(result.unready) is not bool:
+                raise ValueError("Invalid model readiness flag.")
+            observation = result.observation
+            if result.unready:
+                if not basalt or observation is not None or result.failure is not None:
+                    raise ValueError("Invalid unready model result.")
+                return None
         if observation is None:
             if result.failure is None:
                 raise ValueError("A successful vLLM result requires an observation.")
             return None
+        if basalt and result.failure is not None:
+            raise ValueError("Basalt cannot submit a partial observation.")
         if (not isinstance(observation, VllmObservation)
                 or observation.model_type is not self.spec.model_type
                 or observation.model_name != self.spec.served_model_name
@@ -282,7 +302,7 @@ class VllmAccumulator:
                           for group in self._counter_groups)
             fields.extend((getattr(engine, group), lambda value: _sample(value, LatencySample))
                           for group in self._latency_groups)
-            if expected is ChatEngineSample:
+            if expected is ChatEngineSample and (not basalt or engine.kv_cache_fraction is not None):
                 fields.append((engine.kv_cache_fraction, lambda value: _number(value) and value <= 1))
             if any((value is None and result.failure is None)
                    or (value is not None and not validate(value)) for value, validate in fields):
@@ -302,7 +322,7 @@ class VllmAccumulator:
         VllmCollectionResult的key及observation.model_type/model_name必须匹配spec，观测的
         元素/单位/所有数值必须合法。成功必须有观测；整对象失败允许无观测；局部失败
         仅把未取得字段置None，其余字段仍可更新。验证错误抛ValueError且不改状态。
-        无failure时，各引擎必须提供相应类型所有适用字段；不接受健康但缺必需值。
+        Basalt 未就绪时清空全部基线并保值。就绪时仅 KV 比例可缺，缺时清除旧百分比。
         引擎子类必须统一并与model_type匹配；有failure也不能接受裸基类、混合
         子类或错误的模型载荷。原子拒绝后，不改之前的值、基线或窗口。
         也接受Monitor生成的无载荷公共CollectionResult整对象失败；拒绝公共基类
@@ -342,6 +362,8 @@ class VllmAccumulator:
                 fractions = [engine.kv_cache_fraction for engine in engines]
                 if all(fraction is not None for fraction in fractions):
                     values["kv_cache_percent"] = math.fsum(fractions) / len(fractions) * 100
+                elif self.spec.engine is ModelEngine.BASALT:
+                    values["kv_cache_percent"] = None
             for group, metric in (self._counter_groups | self._latency_groups).items():
                 samples = {engine.engine_id: getattr(engine, group) for engine in engines}
                 if any(sample is None for sample in samples.values()):
