@@ -58,12 +58,12 @@
 # Info For Skills
 
 - project_root：`.`
-- work_id：`dev1-fix`
-- work_dir：`docs/dev-workflow/dev1-fix`
+- work_id：`dev1-basalt`
+- work_dir：`docs/dev-workflow/dev1-basalt`
 - req_id：`REQ-001`
-- req_dir：`docs/dev-workflow/dev1-fix/REQ-001`
+- req_dir：`docs/dev-workflow/dev1-basalt/REQ-001`
 - design_dir：`docs/design`
-- requirements_path：`docs/dev-workflow/dev1-fix/concepts_brief.md`
+- requirements_path：`docs/dev-workflow/dev1-basalt/concepts_brief.md`
 
 # Design
 
@@ -90,7 +90,7 @@
 
 # Rules
 
-- 禁止尝试连接任何服务器
+- 禁止尝试连接任何外部服务器，但可以使用本机WSL。
 - 不生成或重建离线安装包，不更新已有 GUI 启动/回放入口；既有包和回放属于历史版本，不作为本轮改动的验证依据。
 
 # Tests

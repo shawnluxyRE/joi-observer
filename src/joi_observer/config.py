@@ -15,6 +15,7 @@ from enum import Enum
 from pathlib import Path
 import ipaddress
 import math
+import os
 import re
 import stat
 from urllib.parse import urlsplit
@@ -24,6 +25,8 @@ import yaml
 
 DEFAULT_CONFIG_PATH = Path("/etc/joi-observer/config.yaml")
 DEFAULT_LOG_DIRECTORY = "/var/lib/joi-observer"
+MAX_API_KEY_FILE_BYTES = 8192
+MAX_API_KEY_LENGTH = 4096
 
 # SafeLoader's standard scalar constructors use native exceptions for malformed
 # input: empty/sign-only numbers can raise IndexError, and an unmatched timestamp
@@ -69,6 +72,11 @@ class ModelType(str, Enum):
     RERANKER = "reranker"
 
 
+class ModelEngine(str, Enum):
+    VLLM = "vllm"
+    BASALT = "basalt"
+
+
 @dataclass(frozen=True)
 class ContainerConfig:
     """一项显式容器配置。
@@ -89,14 +97,14 @@ class ContainerConfig:
 
 @dataclass(frozen=True)
 class ModelConfig:
-    """一项 vLLM 监控配置；列表次序即展示次序。
+    """一项模型监控配置；列表次序即展示次序。
 
     id 规则同 ContainerConfig，在 models 内唯一；不同 id 可以使用相同
     name，不能据此合并。name 是 1～128 个可打印字符的展示名称，禁止
     首尾空白和控制字符。type 为 ModelType；base_url 为绝对 http/https
     origin（主机名及可选有效端口），允许一个结尾 / 并在加载时移除，
-    禁止 userinfo、查询、片段和 /v1 等其他路径。它指向直接 vLLM 服务，
-    不是 LiteLLM 网关或推理 API；服务身份是否正确不能离线验证。
+    禁止 userinfo、查询、片段和 /v1 等其他路径。它直接指向 vLLM 或
+    Basalt 服务；服务身份是否正确不能离线验证。
 
     gpu_ids 为显式 GPU 索引字符串或 GPU UUID 字符串的不可变序列，
     每项 1～128 个非空白可打印字符，不重复。空 tuple 表示映射未知，
@@ -112,6 +120,8 @@ class ModelConfig:
     # YAML若显式给出，须满足同name的1～128字符约束，不接受null/空字符串。
     # 加载阶段仅校验字符串，不访问服务。
     served_model_name: str | None = None
+    engine: ModelEngine = ModelEngine.VLLM
+    api_key: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -259,7 +269,7 @@ def load_config(path: Path) -> AppConfig:
             使用默认监控目标，也不得用尾项替换前三项中的非法配置。
 
     Side effects:
-        只读取 path。不修改文件、不创建目录、不读环境凭据、不访问任何
+        只读取 path 及显式指定的密钥文件。不修改文件、不创建目录、不读环境凭据、不访问任何
         监控对象；仅为 ~ 展开读取运行用户 home。成功校验不证明目标
         已存在/可达，后续真实失败由采集器报告。配置错误只由 CLI 在
         全屏前展示，不写采集 ERROR 文件。
@@ -319,10 +329,18 @@ def load_config(path: Path) -> AppConfig:
     model_ids: set[str] = set()
     for i, value in enumerate(validator.sequence(data.get("models", []), "models")):
         key = f"models[{i}]"
-        item = validator.mapping(value, key, {"id", "type", "name", "base_url", "gpu_ids", "served_model_name"}, {"id", "type", "name", "base_url"})
+        item = validator.mapping(
+            value, key,
+            {"id", "type", "name", "base_url", "gpu_ids", "served_model_name",
+             "engine", "api_key", "api_key_file"},
+            {"id", "type", "name", "base_url"},
+        )
         identity = validator.identity(item["id"], key + ".id", model_ids)
         if not isinstance(item["type"], str) or item["type"] not in {t.value for t in ModelType}:
             validator.fail(key + ".type", "Use chat, embedding, or reranker.")
+        model_type = ModelType(item["type"])
+        engine = validator.model_engine(item, model_type, key)
+        api_key = validator.model_api_key(item, key)
         gpu_ids: list[str] = []
         for j, gpu in enumerate(validator.sequence(item.get("gpu_ids", []), key + ".gpu_ids")):
             field_path = f"{key}.gpu_ids[{j}]"
@@ -330,11 +348,12 @@ def load_config(path: Path) -> AppConfig:
             if any(c.isspace() for c in gpu) or gpu in gpu_ids:
                 validator.fail(field_path, "GPU identifiers must be unique and contain no whitespace.")
             gpu_ids.append(gpu)
-        models.append(ModelConfig(identity, ModelType(item["type"]),
+        models.append(ModelConfig(identity, model_type,
                                   validator.name(item["name"], key + ".name"),
                                   validator.origin(item["base_url"], key + ".base_url"), tuple(gpu_ids),
                                   validator.name(item["served_model_name"], key + ".served_model_name")
-                                  if "served_model_name" in item else None))
+                                  if "served_model_name" in item else None,
+                                  engine=engine, api_key=api_key))
     log = validator.mapping(data.get("logging", {}), "logging", {"directory", "max_bytes", "backup_count"})
     directory = log.get("directory", DEFAULT_LOG_DIRECTORY)
     if not isinstance(directory, str) or not directory or not directory.isprintable() or directory != directory.strip():
@@ -467,6 +486,29 @@ def _field_mark(root, field):
     return mark.line + 1, mark.column + 1
 
 
+def _read_api_key_file(path: str) -> bytes | None:
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_API_KEY_FILE_BYTES:
+                return None
+            # The file may grow after fstat. Read at most one byte beyond the limit.
+            data = bytearray()
+            while len(data) <= MAX_API_KEY_FILE_BYTES:
+                chunk = os.read(fd, MAX_API_KEY_FILE_BYTES + 1 - len(data))
+                if not chunk:
+                    return bytes(data).rstrip(b"\r\n")
+                data.extend(chunk)
+            return None
+        finally:
+            os.close(fd)
+    except OSError:
+        # Keep the filename out of the caller's ConfigError exception chain.
+        return None
+
+
 class _Validator:
     def __init__(self, path, marks, root):
         self.path, self.marks = path, marks
@@ -522,6 +564,38 @@ class _Validator:
         if value in seen:
             self.fail(field, "Identifiers must be unique within the list.")
         seen.add(value)
+        return value
+
+    def model_engine(self, item, model_type, key) -> ModelEngine:
+        value = item.get("engine", ModelEngine.VLLM.value)
+        if type(value) is not str or value not in {engine.value for engine in ModelEngine}:
+            self.fail(key + ".engine", "Use vllm or basalt.")
+        engine = ModelEngine(value)
+        if engine is ModelEngine.BASALT and model_type is not ModelType.CHAT:
+            self.fail(key + ".engine", "Basalt engine is only supported for chat models.")
+        return engine
+
+    def model_api_key(self, item, key) -> str | None:
+        if "api_key_file" in item:
+            field = key + ".api_key_file"
+            if "api_key" in item:
+                self.fail(field, "Specify either api_key or api_key_file, not both.")
+            path = item["api_key_file"]
+            if (type(path) is not str or not path.startswith("/") or path.strip() != path
+                    or not path.isprintable() or ".." in path.split("/")):
+                self.fail(field, "Use a POSIX absolute file path without parent traversal or surrounding whitespace.")
+            data = _read_api_key_file(path)
+            if data is None:
+                self.fail(field, f"Cannot read a regular API key file within {MAX_API_KEY_FILE_BYTES} bytes.")
+            value = data.decode("ascii") if data.isascii() else None
+        elif "api_key" in item:
+            field = key + ".api_key"
+            value = item["api_key"]
+        else:
+            return None
+        if (type(value) is not str or not 1 <= len(value) <= MAX_API_KEY_LENGTH
+                or not all(0x21 <= ord(ch) <= 0x7E for ch in value)):
+            self.fail(field, f"Use 1 to {MAX_API_KEY_LENGTH} visible ASCII characters without whitespace.")
         return value
 
     def origin(self, value, field):

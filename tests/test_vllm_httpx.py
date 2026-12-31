@@ -7,15 +7,17 @@ observed separately from an actual handshake, which is deliberately not run.
 
 import asyncio
 import gzip
+from pathlib import Path
 import ssl
 
 import httpx
 import pytest
 
+from basalt_samples import METRICS, MODELS, NAME
 from joi_observer.collectors.vllm import (
     AsyncHttpClient, HttpBodyTooLargeError, MAX_RESPONSE_BYTES, VllmCollector,
 )
-from joi_observer.config import ModelConfig, ModelType
+from joi_observer.config import ModelConfig, ModelEngine, ModelType
 from joi_observer.error_log import ErrorKind
 
 
@@ -301,6 +303,101 @@ def test_real_httpx_redirect_stays_on_the_configured_origin():
         assert stream.closed
         await port.close()
         assert clients[0].is_closed
+
+    asyncio.run(case())
+
+
+@pytest.mark.parametrize("headers", [
+    [], "PRIVATE", [("Authorization", "PRIVATE")], {1: "PRIVATE"}, {"X": 1},
+    {"": "PRIVATE"}, {"X": ""}, {"X Invalid": "PRIVATE"}, {"X:": "PRIVATE"},
+    {"X\n": "PRIVATE"}, {"Ä": "PRIVATE"}, {"X": " PRIVATE"}, {"X": "PRIVATE "},
+    {"X": "PRIVATE\n"}, {"X": "PRIVATE\r\nX: 1"}, {"X": "PRIVATE\tvalue"},
+    {"X": "PRIVATE\x00"}, {"X": "PRIVATE\x7f"}, {"X": "PRIVATE\x80"},
+])
+def test_invalid_request_headers_fail_safely_before_client_allocation(headers):
+    """P-CFG-015. Header errors must never disclose the supplied values."""
+    port = AsyncHttpClient(lambda **options: pytest.fail("allocated HTTP client"))
+    with pytest.raises(ValueError, match=r"^Invalid HTTP headers\.$"):
+        asyncio.run(port.get("https://model.invalid/metrics", timeout=1, max_bytes=1, headers=headers))
+    assert port._active is None
+
+
+def test_http_header_mapping_accepts_valid_tchar_and_printable_ascii_values():
+    async def case():
+        stream = MemoryStream((b"ok",))
+        port, _, requests = memory_port(stream)
+        name = "X-!#$%&'*+-.^_" + chr(96) + "|~"
+        value = "Bearer " + "".join(map(chr, range(33, 127)))
+        try:
+            await port.get("https://model.invalid/metrics", timeout=1, max_bytes=2, headers={name: value})
+            assert requests[0].headers[name] == value
+        finally:
+            await port.close()
+
+    asyncio.run(case())
+
+
+@pytest.mark.parametrize("engine", ["basalt", "vllm"])
+@pytest.mark.parametrize("secret", [None, "!", "SENTINEL_SECRET_TOKEN_9988", "a" * 4096],
+                         ids=["no-auth", "one", "regular", "max-length"])
+def test_model_auth_is_scoped_to_every_configured_endpoint(engine, secret):
+    """P-CFG-007, P-CFG-015, P-BSL-001, P-BSL-017."""
+    if engine == "basalt":
+        name = NAME
+        bodies = {"/v1/models": MODELS, "/metrics": METRICS}
+    else:
+        name = "qwen3.8-flash-next"
+        base = Path(__file__).parent / "fixtures" / "vllm" / "0.31.0"
+        bodies = {"/version": (base / "chat-version.json").read_bytes(),
+                  "/v1/models": (base / "chat-models.json").read_bytes(),
+                  "/metrics": (base / "chat-metrics-1.prom").read_bytes()}
+    cfg = ModelConfig("chat", ModelType.CHAT, name, "https://model.invalid",
+                      engine=ModelEngine(engine), api_key=secret)
+    requests = []
+
+    async def handle(request):
+        requests.append(request)
+        if request.headers.get("Authorization") != (None if secret is None else f"Bearer {secret}"):
+            return httpx.Response(401)
+        return httpx.Response(200, stream=MemoryStream((bodies[request.url.path],)))
+
+    async def case():
+        port = AsyncHttpClient(lambda **opts: httpx.AsyncClient(transport=httpx.MockTransport(handle), **opts))
+        collector = VllmCollector(cfg, port)
+        try:
+            result = await collector.collect()
+            assert result.failure is None and result.observation is not None
+            assert [(r.method, str(r.url)) for r in requests] == [("GET", cfg.base_url + p) for p in bodies]
+            if engine == "basalt":
+                assert requests[1].headers["Accept"] == "text/plain"
+            for obj in (port, collector, cfg, result, port._client):
+                assert "SENTINEL_SECRET" not in repr(obj) and "SENTINEL_SECRET" not in str(obj)
+            assert "Authorization" not in port._client.headers
+        finally:
+            await collector.close()
+
+    asyncio.run(case())
+
+
+@pytest.mark.parametrize("engine, first", [("basalt", "/v1/models"), ("vllm", "/version")])
+@pytest.mark.parametrize("status", [301, 302, 307])
+def test_no_authenticated_redirect_reaches_a_second_endpoint(engine, first, status):
+    """P-CFG-007, P-ERR-006."""
+    async def case():
+        port, _, requests = memory_port(MemoryStream((b"PRIVATE",)), status=status,
+                                        headers={"Location": "https://destination.invalid/metrics"})
+        cfg = ModelConfig("chat", ModelType.CHAT, NAME, "https://model.invalid",
+                          engine=ModelEngine(engine), api_key="PRIVATE")
+        collector = VllmCollector(cfg, port)
+        try:
+            result = await collector.collect()
+            assert result.observation is None and result.failure.code == "source.unavailable"
+            assert "PRIVATE" not in repr(result)
+            request, = requests
+            assert str(request.url) == cfg.base_url + first
+            assert request.headers.get_list("Authorization") == ["Bearer PRIVATE"]
+        finally:
+            await collector.close()
 
     asyncio.run(case())
 

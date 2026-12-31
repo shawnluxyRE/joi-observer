@@ -15,6 +15,7 @@ from joi_observer._shutdown import (
 from joi_observer.collectors.base import Collector, Discovery, DiscoveryResult
 from joi_observer.data.models import CollectionResult, ObjectKey, ObjectSpec
 from joi_observer.data.state import MonitorState
+from joi_observer.data.vllm import VllmCollectionResult
 from joi_observer.error_log import ErrorKind, ErrorLog, Failure
 
 
@@ -144,8 +145,8 @@ class Monitor:
         非计划发起或后续收割时刻，避免延迟收割改变窗口口径。
         超时采用事件循环单调计时器（timeout），记录 timeout/collection.timeout；
         意外异常或错误key归一为 unexpected/collector.unexpected，无原始异常文本。
-        失败也提交状态并通知、调用 error_log.record；完整成功调用 recovered，
-        无论值是否0/None/N/A/Exited。日志限频绝不能影响提交。取消不记录。
+        失败也提交状态并通知、调用 error_log.record，完整成功调用 recovered。
+        Basalt 未就绪只提交与通知，不写日志也不解除限频。取消不记录。
         poll 不可并发调用，run 运行时外部调用抛 RuntimeError；stop 后调用亦抛错。
         run 应复用同一内部迭代核心或持有调度所有权，不能使自己的内部调用报错。
         """
@@ -302,14 +303,14 @@ class Monitor:
                             if slot.discovery:
                                 result = self._adopt_discovery(slot, result)
                             self._state.accept(result, sampled_at=slot.completed_at)
-                            if result.failure is None:
-                                self._error_log.recovered(key.collector, key.object_id)
-                            else:
+                            if result.failure is not None:
                                 self._error_log.record(
                                     key.collector, key.object_id, result.failure,
                                     monotonic_time=slot.completed_at,
                                     occurred_at=slot.completed_wall_at,
                                 )
+                            elif not (isinstance(result, VllmCollectionResult) and result.unready):
+                                self._error_log.recovered(key.collector, key.object_id)
                             if self._on_update is not None:
                                 self._on_update()
                     elif slot.next_due <= now:

@@ -28,6 +28,11 @@ def test_first_document_shows_loading_without_sample_data_or_preview_services():
     assert "hidden" in by_id["asset-error"] and by_id["asset-error"]["role"] == "alert"
     assert by_id["error"]["role"] == "alert"
     assert {"gpu", "host", "storage", "docker", "models", "detail"} <= by_id.keys()
+    assert by_id["models"]["aria-label"] == "Choose a model"
+    assert by_id["models"]["tabindex"] == "-1"
+    assert "<h2" not in source.split('<aside id="models"', 1)[1].split("</aside>", 1)[0]
+    assert "<legend>MODELS</legend>" in source and "<legend>DOCKER</legend>" in source
+    assert 'aria-current="page">Models</button>' in source and "vLLM" not in source
     assert any(tag == "button" and "disabled" in attrs for tag, attrs in doc.elements)
     assert "refresh" in " ".join(doc.text).lower()
     assert all(sample not in source for sample in (

@@ -42,7 +42,7 @@ class SessionViewActions:
 
         left/right/enter/p/tab、q/interrupt 及其他字符串均无动作；不解析
         原始转义字节，不把大小写或其他键名当别名。q/interrupt 由应用全局
-        处理；服务始终为 vLLM，WebUI 不可进入。操作不触发采样、清历史、
+        处理。服务始终为 Models，WebUI 不可进入。操作不触发采样、清历史、
         日志、文件或配置写入，不创建异步任务。实际颜色由终端呈现层负责。
         """
         if key == "t":

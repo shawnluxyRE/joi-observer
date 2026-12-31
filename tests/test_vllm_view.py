@@ -325,6 +325,7 @@ def test_same_id_in_another_collector_cannot_contaminate_model_status():
 def test_empty_configuration_has_one_compact_empty_message():
     cells = vllm_cells(StateSnapshot(()), AppConfig(models=()), REGION, ViewSelection(), now=NOW)
     assert content(cells).count("No models configured") == 1
+    assert [(cell.row, cell.column) for cell in cells] == [(REGION.row + 1, REGION.column + 2)]
     assert "RUNNING" not in content(cells) and "HISTORY" not in content(cells)
     assert_contained(cells)
 
@@ -793,8 +794,8 @@ def test_html_service_rail_counts_and_four_metric_columns_keep_fixed_slots(regio
     middle = left + (right - left) // 2
     left_end, right_start = middle - 1, middle + 2
     rail = tuple(cell for cell in cells if cell.column < region.column + 27)
-    header = next(cell for cell in rail if cell.text == "MODELS / 1")
-    assert (header.row, header.column, header.role) == (region.row + 1, region.column + 2, "muted")
+    assert not any(cell.row == region.row + 1 for cell in rail)
+    assert "MODELS /" not in content(rail)
     name = next(cell for cell in rail if cell.text == "chat")
     assert (name.row, name.column, name.role) == (region.row + 2, region.column + 4, "primary")
     assert name.column + len(name.text) <= region.column + 19
